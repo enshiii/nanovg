@@ -9,9 +9,10 @@ struct MenuState {
 
     // Auth / Login Gate
     bool loggedIn = false;
+    bool requestKeyboard = false;
     char keyInput[64] = "";
     int keyLen = 0;
-    char authStatus[96] = "Key: WhiteCatEnshii (tap Fill/Login)";
+    char authStatus[96] = "Masukkan key untuk masuk";
     bool authError = false;
 
     // 1. Main
@@ -52,5 +53,7 @@ struct MenuState {
 };
 
 void initDefaultMenu(MenuState& state);
+void setMenuKeyInput(MenuState& state, const char* key);
+bool verifyMenuLogin(MenuState& state);
 void onTouchEvent(MenuState& state, int action, float x, float y);
 void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, int font);
