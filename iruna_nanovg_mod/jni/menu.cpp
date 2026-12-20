@@ -635,3 +635,4 @@ void* gameHookThread(void*) {
     LOGI("Game hooks done");
     return nullptr;
 }
+}
