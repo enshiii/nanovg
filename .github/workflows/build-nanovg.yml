@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - "jni/**"
+      - "iruna_nanovg_mod/jni/**"
       - ".github/workflows/build-nanovg.yml"
-  
+
 permissions:
   contents: read
- 
+
 jobs:
   build-arm64:
     runs-on: ubuntu-latest
@@ -35,6 +35,24 @@ jobs:
           echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "${GITHUB_ENV}"
           "${NDK_DIR}/ndk-build" --version
 
+      - name: Clone and build Dobby (arm64-v8a)
+        run: |
+          mkdir -p external
+          if [ ! -d external/dobby/.git ]; then
+            git clone --depth 1 --recursive https://github.com/jmpews/Dobby.git external/dobby
+          fi
+
+          cmake -S external/dobby -B external/dobby/build_arm64 \
+            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-24 \
+            -DDOBBY_DEBUG=OFF \
+            -DDOBBY_GENERATE_SHARED=OFF
+          cmake --build external/dobby/build_arm64 -j
+
+          mkdir -p external/dobby/libraries/arm64-v8a
+          cp external/dobby/build_arm64/libdobby.a external/dobby/libraries/arm64-v8a/
+          ls -lh external/dobby/include/dobby.h external/dobby/libraries/arm64-v8a/libdobby.a
 
       - name: Build libiruna_nanovg.so (arm64-v8a)
         run: |
