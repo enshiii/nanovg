@@ -2,6 +2,10 @@
 #include <GLES3/gl3.h>
 #include <jni.h>
 #include <pthread.h>
+#include <dlfcn.h>
+#include <unistd.h>
+#include <cstdio>
+#include <cstring>
 #include <android/log.h>
 
 #include "nanovg.h"
@@ -9,6 +13,7 @@
 #include "nanovg_gl.h"
 #include "menu.h"
 #include "font_data.h"
+#include "dobby.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "IRUNA_NVG", __VA_ARGS__)
 
@@ -20,6 +25,21 @@ MenuState g_menu;
 
 using eglSwapBuffers_fn = EGLBoolean (*)(EGLDisplay, EGLSurface);
 eglSwapBuffers_fn orig_eglSwapBuffers = nullptr;
+
+bool isLibraryLoaded(const char* name) {
+    FILE* fp = std::fopen("/proc/self/maps", "r");
+    if (!fp) return false;
+    char line[512];
+    bool found = false;
+    while (std::fgets(line, sizeof(line), fp)) {
+        if (std::strstr(line, name)) {
+            found = true;
+            break;
+        }
+    }
+    std::fclose(fp);
+    return found;
+}
 
 void ensureInit() {
     if (g_inited) return;
@@ -63,12 +83,22 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
 }
 
 void* hookThread(void*) {
-    void* sym = reinterpret_cast<void*>(eglSwapBuffers);
-    (void)sym;
-    // Sambungkan ke DobbyHook / ShadowHook di sini:
-    // DobbyHook(sym, reinterpret_cast<void*>(hooked_eglSwapBuffers),
-    //           reinterpret_cast<void**>(&orig_eglSwapBuffers));
-    LOGI("hookThread siap (hubungkan hook engine ke eglSwapBuffers)");
+    while (!isLibraryLoaded("libEGL.so")) {
+        usleep(200000);
+    }
+
+    void* eglHandle = dlopen("libEGL.so", RTLD_LAZY);
+    void* sym = eglHandle ? dlsym(eglHandle, "eglSwapBuffers")
+                          : reinterpret_cast<void*>(eglSwapBuffers);
+
+    if (sym) {
+        int ret = DobbyHook(sym,
+                            reinterpret_cast<void*>(hooked_eglSwapBuffers),
+                            reinterpret_cast<void**>(&orig_eglSwapBuffers));
+        LOGI("DobbyHook eglSwapBuffers ret=%d orig=%p", ret, orig_eglSwapBuffers);
+    } else {
+        LOGI("Gagal menemukan simbol eglSwapBuffers");
+    }
     return nullptr;
 }
 } // namespace
