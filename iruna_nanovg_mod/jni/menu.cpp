@@ -635,20 +635,3 @@ void* gameHookThread(void*) {
     LOGI("Game hooks done");
     return nullptr;
 }
-} // namespace
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_example_mod_TouchBridge_nativeOnTouch(JNIEnv*, jclass, jint action, jfloat x, jfloat y) {
-    LOGI("touch action=%d x=%.1f y=%.1f", action, x, y);
-    onTouchEvent(g_menu, action, x, y);
-    syncWarpRequestFromMenu();
-}
-
-__attribute__((constructor))
-static void onLibraryLoad() {
-    pthread_t tEgl;
-    pthread_create(&tEgl, nullptr, eglHookThread, nullptr);
-
-    pthread_t tGame;
-    pthread_create(&tGame, nullptr, gameHookThread, nullptr);
-}
