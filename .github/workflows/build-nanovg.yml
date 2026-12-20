@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - "iruna_nanovg_mod/jni/**"
+      - "jni/**"
       - ".github/workflows/build-nanovg.yml"
-
+  
 permissions:
   contents: read
 
@@ -34,30 +34,7 @@ jobs:
           echo "${NDK_DIR}" >> "${GITHUB_PATH}"
           echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "${GITHUB_ENV}"
           "${NDK_DIR}/ndk-build" --version
-          
-      - name: Clone and build Dobby (arm64-v8a)
-        run: |
-          mkdir -p external
-          if [ ! -d external/dobby/.git ]; then
-            git clone --recursive https://github.com/jmpews/Dobby.git external/dobby
-            git -C external/dobby checkout <TAG_ATAU_COMMIT_STABIL>
-            git -C external/dobby submodule update --init --recursive
-          fi
 
-          cmake -S external/dobby -B external/dobby/build_arm64 \
-            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" \
-            -DANDROID_ABI=arm64-v8a \
-            -DANDROID_PLATFORM=android-24 \
-            -DDOBBY_DEBUG=OFF \
-            -DDOBBY_GENERATE_SHARED=OFF
-          cmake --build external/dobby/build_arm64 --target dobby_static -j
-
-          LIB_A=$(find external/dobby/build_arm64 -name "libdobby*.a" | head -n 1)
-          echo "Found static lib: ${LIB_A}"
-          test -n "${LIB_A}"
-          mkdir -p external/dobby/libraries/arm64-v8a
-          cp "${LIB_A}" external/dobby/libraries/arm64-v8a/libdobby.a
-          ls -lh external/dobby/include/dobby.h external/dobby/libraries/arm64-v8a/libdobby.a
 
       - name: Build libiruna_nanovg.so (arm64-v8a)
         run: |
