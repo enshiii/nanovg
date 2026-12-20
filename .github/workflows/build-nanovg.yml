@@ -25,11 +25,16 @@ jobs:
             git clone --depth 1 https://github.com/memononen/nanovg.git external/nanovg
           fi
 
-      - name: Setup Android NDK r26d
-        uses: android-actions/setup-ndk@v2
-        with:
-          ndk-version: r26d
-          add-to-path: true
+            - name: Setup Android NDK r26d
+        run: |
+          NDK_ZIP="android-ndk-r26d-linux.zip"
+          curl -fsSL "https://dl.google.com/android/repository/${NDK_ZIP}" -o "${NDK_ZIP}"
+          unzip -q "${NDK_ZIP}" -d "${RUNNER_TEMP}/ndk"
+          NDK_DIR="${RUNNER_TEMP}/ndk/android-ndk-r26d"
+          echo "${NDK_DIR}" >> "${GITHUB_PATH}"
+          echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "${GITHUB_ENV}"
+          "${NDK_DIR}/ndk-build" --version
+
 
       - name: Build libiruna_nanovg.so (arm64-v8a)
         run: |
