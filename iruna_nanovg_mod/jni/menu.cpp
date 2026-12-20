@@ -1,158 +1,236 @@
 #include "menu.h"
-#include "nanovg.h"
-#include <android/log.h>
-#include <algorithm>
-#include <cmath>
-#include <cstdio>
 
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "IRUNA_NVG", __VA_ARGS__)
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
 
 namespace {
-constexpr float kDragThreshold = 12.0f;
-constexpr int kTabCount = 4;
+constexpr const char* kExpectedLoginKey = "WhiteCatEnshii";
 
-struct PanelRect {
+struct PanelLayout {
     float x, y, w, h;
-    float headerH;
-    float tabY, tabH, tabGap, tabW;
-    float contentX, contentW, startY, rowH, rowGap;
-    float scale;
+    float titleH;
+    float tabY, tabH, tabW, tabGap;
+    float contentX, contentW;
+    float startY, rowH, rowGap;
 };
 
-PanelRect computePanelRect(const MenuState& s) {
-    PanelRect r{};
-    r.scale = std::clamp(s.uiScale, 0.75f, 1.5f);
-    r.w = s.panelW * r.scale;
-    r.h = s.panelH * r.scale;
-    r.x = std::clamp(s.panelX, 8.0f, std::max(8.0f, s.screenW - r.w - 8.0f));
-    r.y = std::clamp(s.panelY, 8.0f, std::max(8.0f, s.screenH - r.h - 8.0f));
-    r.headerH = 42.0f * r.scale;
-    r.tabY = r.y + r.headerH + 8.0f * r.scale;
-    r.tabH = 34.0f * r.scale;
-    r.tabGap = 8.0f * r.scale;
-    r.contentX = r.x + 14.0f * r.scale;
-    r.contentW = r.w - 28.0f * r.scale;
-    r.tabW = (r.contentW - r.tabGap * (kTabCount - 1)) / static_cast<float>(kTabCount);
-    r.startY = r.tabY + r.tabH + 12.0f * r.scale;
-    r.rowH = 46.0f * r.scale;
-    r.rowGap = 8.0f * r.scale;
-    return r;
+bool hitRect(float px, float py, float rx, float ry, float rw, float rh) {
+    return px >= rx && px <= rx + rw && py >= ry && py <= ry + rh;
 }
 
-bool hitRect(float px, float py, float x, float y, float w, float h) {
-    return px >= x && px <= (x + w) && py >= y && py <= (y + h);
+PanelLayout calcLayout(const MenuState& state) {
+    PanelLayout p{};
+    p.x = state.panelX;
+    p.y = state.panelY;
+    p.w = state.panelW * state.uiScale;
+    p.h = state.panelH * state.uiScale;
+    p.titleH = 42.0f * state.uiScale;
+    p.tabGap = 8.0f * state.uiScale;
+    p.tabY = p.y + p.titleH + 8.0f * state.uiScale;
+    p.tabH = 34.0f * state.uiScale;
+    p.contentX = p.x + 14.0f * state.uiScale;
+    p.contentW = p.w - 28.0f * state.uiScale;
+    p.tabW = (p.contentW - p.tabGap * 3.0f) / 4.0f;
+    p.startY = p.tabY + p.tabH + 16.0f * state.uiScale;
+    p.rowH = 46.0f * state.uiScale;
+    p.rowGap = 10.0f * state.uiScale;
+    return p;
 }
 
-void clampButton(MenuState& s) {
-    s.btnX = std::clamp(s.btnX, 8.0f, std::max(8.0f, s.screenW - s.btnW - 8.0f));
-    s.btnY = std::clamp(s.btnY, 8.0f, std::max(8.0f, s.screenH - s.btnH - 8.0f));
+void setKeyInput(MenuState& state, const char* src) {
+    std::snprintf(state.keyInput, sizeof(state.keyInput), "%s", src ? src : "");
+    state.keyLen = static_cast<int>(std::strlen(state.keyInput));
 }
 
-void getSliderTrack(const PanelRect& p, float rowY, float& outX, float& outY, float& outW, float& outH) {
-    outW = p.contentW * 0.44f;
-    outH = 12.0f * p.scale;
-    outX = p.contentX + p.contentW - outW - 14.0f * p.scale;
-    outY = rowY + (p.rowH - outH) * 0.5f;
-}
-
-void applySliderValue(MenuState& s, int sliderId, float x, float trackX, float trackW) {
-    float t = std::clamp((x - trackX) / std::max(1.0f, trackW), 0.0f, 1.0f);
-    if (sliderId == 0) {
-        s.movementSpeed = std::round(t * 10.0f * 10.0f) / 10.0f; // 0.0 - 10.0 (step 0.1)
-    } else if (sliderId == 1) {
-        s.multiAttack = 1 + static_cast<int>(std::round(t * 99.0f)); // 1 - 100
-    } else if (sliderId == 2) {
-        s.multiSkill = 1 + static_cast<int>(std::round(t * 9.0f)); // 1 - 10
-    } else if (sliderId == 3) {
-        s.panelAlpha = std::clamp(0.35f + t * 0.65f, 0.35f, 1.0f); // 35% - 100%
-    } else if (sliderId == 4) {
-        s.uiScale = std::clamp(0.75f + t * 0.75f, 0.75f, 1.5f); // 75% - 150%
+void appendKeyChar(MenuState& state, char ch) {
+    if (state.keyLen < static_cast<int>(sizeof(state.keyInput)) - 1) {
+        state.keyInput[state.keyLen++] = ch;
+        state.keyInput[state.keyLen] = '\0';
     }
 }
 
-void drawToggleRow(NVGcontext* vg, const PanelRect& p, int index, const char* label, bool value, int font) {
-    float ry = p.startY + index * (p.rowH + p.rowGap);
-    unsigned char bgAlpha = static_cast<unsigned char>(std::clamp(p.scale, 0.75f, 1.5f) * 0.0f + 225);
+void popKeyChar(MenuState& state) {
+    if (state.keyLen > 0) {
+        state.keyInput[--state.keyLen] = '\0';
+    }
+}
 
-    nvgBeginPath(vg);
-    nvgRoundedRect(vg, p.contentX, ry, p.contentW, p.rowH, 8.0f * p.scale);
-    nvgFillColor(vg, nvgRGBA(28, 34, 45, bgAlpha));
-    nvgFill(vg);
+void getSliderTrack(const PanelLayout& p, float rowY, float& tx, float& ty, float& tw, float& th) {
+    tw = p.contentW * 0.42f;
+    th = 10.0f * (p.rowH / 46.0f);
+    tx = p.contentX + p.contentW - tw - 12.0f;
+    ty = rowY + (p.rowH - th) * 0.5f;
+}
 
-    float pillW = 72.0f * p.scale;
-    float pillH = 28.0f * p.scale;
-    float pillX = p.contentX + p.contentW - pillW - 14.0f * p.scale;
-    float pillY = ry + (p.rowH - pillH) * 0.5f;
+void applySliderValue(MenuState& state, int sliderId, float touchX, float tx, float tw) {
+    float t = 0.0f;
+    if (tw > 1.0f) {
+        t = (touchX - tx) / tw;
+        t = std::clamp(t, 0.0f, 1.0f);
+    }
 
-    nvgBeginPath(vg);
-    nvgRoundedRect(vg, pillX, pillY, pillW, pillH, 14.0f * p.scale);
-    nvgFillColor(vg, value ? nvgRGBA(34, 197, 94, 240) : nvgRGBA(71, 85, 105, 225));
-    nvgFill(vg);
+    if (sliderId == 0) {
+        state.movementSpeed = 1.0f + t * 9.0f;
+    } else if (sliderId == 1) {
+        state.multiAttack = 1 + static_cast<int>(t * 99.0f + 0.5f);
+    } else if (sliderId == 2) {
+        state.multiSkill = 1 + static_cast<int>(t * 4.0f + 0.5f);
+    } else if (sliderId == 3) {
+        state.menuAlpha = 0.35f + t * 0.65f;
+    } else if (sliderId == 4) {
+        state.uiScale = 0.80f + t * 0.45f;
+    }
+}
 
+void drawText(NVGcontext* vg, int font, float x, float y, float size, NVGcolor col, int align, const char* text) {
     if (font >= 0) {
         nvgFontFaceId(vg, font);
-        nvgFontSize(vg, 16.0f * p.scale);
-        nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
-        nvgFillColor(vg, nvgRGBA(232, 238, 248, 255));
-        nvgText(vg, p.contentX + 14.0f * p.scale, ry + p.rowH * 0.5f, label, nullptr);
-
-        nvgFontSize(vg, 13.0f * p.scale);
-        nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
-        nvgFillColor(vg, nvgRGBA(255, 255, 255, 255));
-        nvgText(vg, pillX + pillW * 0.5f, pillY + pillH * 0.5f, value ? "ON" : "OFF", nullptr);
     }
+    nvgFontSize(vg, size);
+    nvgFillColor(vg, col);
+    nvgTextAlign(vg, align);
+    nvgText(vg, x, y, text, nullptr);
 }
 
-void drawSliderRow(NVGcontext* vg, const PanelRect& p, int index, const char* label,
-                   const char* valueText, float ratio, int font) {
-    float ry = p.startY + index * (p.rowH + p.rowGap);
-    ratio = std::clamp(ratio, 0.0f, 1.0f);
+void drawToggleRow(NVGcontext* vg, const PanelLayout& p, int rowIdx, const char* label, bool value, int font) {
+    float ry = p.startY + rowIdx * (p.rowH + p.rowGap);
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, p.contentX, ry, p.contentW, p.rowH, 6.0f);
+    nvgFillColor(vg, nvgRGBA(36, 42, 54, 220));
+    nvgFill(vg);
+
+    drawText(vg, font, p.contentX + 14.0f, ry + p.rowH * 0.5f + 5.0f, 16.0f * (p.rowH / 46.0f),
+             nvgRGBA(232, 238, 248, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, label);
+
+    float bw = 72.0f;
+    float bh = 28.0f;
+    float bx = p.contentX + p.contentW - bw - 12.0f;
+    float by = ry + (p.rowH - bh) * 0.5f;
 
     nvgBeginPath(vg);
-    nvgRoundedRect(vg, p.contentX, ry, p.contentW, p.rowH, 8.0f * p.scale);
-    nvgFillColor(vg, nvgRGBA(28, 34, 45, 225));
+    nvgRoundedRect(vg, bx, by, bw, bh, 5.0f);
+    nvgFillColor(vg, value ? nvgRGBA(24, 158, 92, 255) : nvgRGBA(64, 72, 88, 255));
     nvgFill(vg);
+
+    drawText(vg, font, bx + bw * 0.5f, by + bh * 0.5f + 1.0f, 13.0f,
+             nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, value ? "ON" : "OFF");
+}
+
+void drawSliderRow(NVGcontext* vg, const PanelLayout& p, int rowIdx, const char* label,
+                   const char* valueText, float norm01, int font) {
+    float ry = p.startY + rowIdx * (p.rowH + p.rowGap);
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, p.contentX, ry, p.contentW, p.rowH, 6.0f);
+    nvgFillColor(vg, nvgRGBA(36, 42, 54, 220));
+    nvgFill(vg);
+
+    drawText(vg, font, p.contentX + 14.0f, ry + 16.0f, 15.0f,
+             nvgRGBA(232, 238, 248, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, label);
+    drawText(vg, font, p.contentX + 14.0f, ry + 34.0f, 12.0f,
+             nvgRGBA(165, 178, 198, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, valueText);
 
     float tx, ty, tw, th;
     getSliderTrack(p, ry, tx, ty, tw, th);
+    norm01 = std::clamp(norm01, 0.0f, 1.0f);
 
-    // Track belakang
     nvgBeginPath(vg);
     nvgRoundedRect(vg, tx, ty, tw, th, th * 0.5f);
-    nvgFillColor(vg, nvgRGBA(51, 65, 85, 240));
+    nvgFillColor(vg, nvgRGBA(68, 78, 96, 255));
     nvgFill(vg);
 
-    // Fill aktif
     nvgBeginPath(vg);
-    nvgRoundedRect(vg, tx, ty, tw * ratio, th, th * 0.5f);
-    nvgFillColor(vg, nvgRGBA(59, 130, 246, 255));
+    nvgRoundedRect(vg, tx, ty, tw * norm01, th, th * 0.5f);
+    nvgFillColor(vg, nvgRGBA(48, 134, 245, 255));
     nvgFill(vg);
 
-    // Knob
-    float kx = tx + tw * ratio;
-    float ky = ty + th * 0.5f;
+    float kx = tx + tw * norm01;
     nvgBeginPath(vg);
-    nvgCircle(vg, kx, ky, 10.0f * p.scale);
-    nvgFillColor(vg, nvgRGBA(240, 246, 255, 255));
+    nvgCircle(vg, kx, ty + th * 0.5f, 9.0f);
+    nvgFillColor(vg, nvgRGBA(245, 248, 255, 255));
     nvgFill(vg);
+}
 
-    if (font >= 0) {
-        nvgFontFaceId(vg, font);
-        nvgFontSize(vg, 15.0f * p.scale);
-        nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
-        nvgFillColor(vg, nvgRGBA(232, 238, 248, 255));
-        nvgText(vg, p.contentX + 14.0f * p.scale, ry + p.rowH * 0.36f, label, nullptr);
+void drawLoginView(NVGcontext* vg, const PanelLayout& p, const MenuState& state, int font) {
+    float boxX = p.contentX;
+    float boxY = p.y + p.titleH + 18.0f;
+    float boxW = p.contentW;
 
-        nvgFontSize(vg, 13.0f * p.scale);
-        nvgFillColor(vg, nvgRGBA(148, 163, 184, 255));
-        nvgText(vg, p.contentX + 14.0f * p.scale, ry + p.rowH * 0.74f, valueText, nullptr);
+    drawText(vg, font, boxX, boxY + 12.0f, 18.0f,
+             nvgRGBA(238, 244, 255, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "LOGIN REQUIRED");
+    drawText(vg, font, boxX, boxY + 36.0f, 13.0f,
+             state.authError ? nvgRGBA(240, 92, 92, 255) : nvgRGBA(162, 176, 198, 255),
+             NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, state.authStatus);
+
+    float fieldY = boxY + 56.0f;
+    float fieldH = 44.0f;
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, boxX, fieldY, boxW, fieldH, 6.0f);
+    nvgFillColor(vg, nvgRGBA(20, 24, 32, 245));
+    nvgFill(vg);
+    nvgStrokeColor(vg, state.authError ? nvgRGBA(235, 80, 80, 255) : nvgRGBA(72, 126, 220, 255));
+    nvgStrokeWidth(vg, 1.5f);
+    nvgStroke(vg);
+
+    char masked[64] = "";
+    int showLen = std::min(state.keyLen, static_cast<int>(sizeof(masked)) - 1);
+    for (int i = 0; i < showLen; ++i) masked[i] = '*';
+    masked[showLen] = '\0';
+
+    drawText(vg, font, boxX + 14.0f, fieldY + fieldH * 0.5f + 1.0f, 16.0f,
+             nvgRGBA(235, 242, 255, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE,
+             state.keyLen > 0 ? masked : "Enter access key...");
+
+    float btnY = fieldY + fieldH + 14.0f;
+    float btnH = 44.0f;
+    float gap = 10.0f;
+    float w1 = (boxW - gap * 2.0f) * 0.34f;
+    float w2 = (boxW - gap * 2.0f) * 0.24f;
+    float w3 = boxW - gap * 2.0f - w1 - w2;
+
+    const char* labels[3] = {"FILL KEY", "DEL", "LOGIN"};
+    float xs[3] = {boxX, boxX + w1 + gap, boxX + w1 + gap + w2 + gap};
+    float ws[3] = {w1, w2, w3};
+    NVGcolor cols[3] = {
+        nvgRGBA(52, 64, 84, 255),
+        nvgRGBA(120, 56, 56, 255),
+        nvgRGBA(24, 158, 92, 255),
+    };
+
+    for (int i = 0; i < 3; ++i) {
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, xs[i], btnY, ws[i], btnH, 6.0f);
+        nvgFillColor(vg, cols[i]);
+        nvgFill(vg);
+        drawText(vg, font, xs[i] + ws[i] * 0.5f, btnY + btnH * 0.5f + 1.0f, 14.0f,
+                 nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, labels[i]);
+    }
+
+    float qY = btnY + btnH + 12.0f;
+    float qH = 38.0f;
+    const char* quick[4] = {"White", "Cat", "Enshii", "CLR"};
+    float qw = (boxW - gap * 3.0f) / 4.0f;
+    for (int i = 0; i < 4; ++i) {
+        float qx = boxX + i * (qw + gap);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, qx, qY, qw, qH, 6.0f);
+        nvgFillColor(vg, nvgRGBA(40, 48, 64, 255));
+        nvgFill(vg);
+        drawText(vg, font, qx + qw * 0.5f, qY + qH * 0.5f + 1.0f, 13.0f,
+                 nvgRGBA(220, 230, 246, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, quick[i]);
     }
 }
 } // namespace
 
 void initDefaultMenu(MenuState& state) {
     state.visible = true;
+    state.minimized = false;
     state.activeTab = 0;
+
+    state.loggedIn = false;
+    setKeyInput(state, "");
+    std::snprintf(state.authStatus, sizeof(state.authStatus), "Tap FILL KEY lalu LOGIN");
+    state.authError = false;
 
     state.skillDelay = false;
     state.itemDelay = false;
@@ -161,71 +239,127 @@ void initDefaultMenu(MenuState& state) {
     state.noSkillMotion = false;
     state.movementSpeed = 1.0f;
 
+    state.selectedWarp = 0;
     state.lastWarpId = -1;
+    std::snprintf(state.warpStatus, sizeof(state.warpStatus), "Ready");
 
     state.multiAttack = 1;
     state.multiSkill = 1;
-
+    state.menuAlpha = 0.92f;
     state.uiScale = 1.0f;
-    state.panelAlpha = 0.92f;
 
-    state.panelW = 580.0f;
-    state.panelH = 435.0f;
-    state.panelX = 110.0f;
-    state.panelY = 100.0f;
+    state.panelX = 240.0f;
+    state.panelY = 80.0f;
+    state.panelW = 540.0f;
+    state.panelH = 445.0f;
 
-    state.btnW = 110.0f;
-    state.btnH = 46.0f;
-    state.btnX = 40.0f;
-    state.btnY = 40.0f;
+    state.hideBtnX = 60.0f;
+    state.hideBtnY = 140.0f;
+    state.hideBtnW = 110.0f;
+    state.hideBtnH = 44.0f;
 
-    state.draggingBtn = false;
-    state.btnMoved = false;
-    state.draggingPanel = false;
+    state.dragTarget = 0;
+    state.movedDuringDrag = false;
     state.activeSlider = -1;
 }
 
 void onTouchEvent(MenuState& state, int action, float x, float y) {
-    clampButton(state);
-    PanelRect p = computePanelRect(state);
+    PanelLayout p = calcLayout(state);
 
     if (action == 0) { // DOWN
-        state.draggingBtn = false;
-        state.btnMoved = false;
-        state.draggingPanel = false;
+        state.dragTarget = 0;
+        state.movedDuringDrag = false;
         state.activeSlider = -1;
 
-        if (hitRect(x, y, state.btnX, state.btnY, state.btnW, state.btnH)) {
-            state.draggingBtn = true;
-            state.btnDownX = x;
-            state.btnDownY = y;
-            state.btnOffsetX = x - state.btnX;
-            state.btnOffsetY = y - state.btnY;
+        if (hitRect(x, y, state.hideBtnX, state.hideBtnY, state.hideBtnW, state.hideBtnH)) {
+            state.dragTarget = 2;
+            state.dragOffsetX = x - state.hideBtnX;
+            state.dragOffsetY = y - state.hideBtnY;
             return;
         }
 
         if (!state.visible) return;
 
-        // Drag header panel
-        if (hitRect(x, y, p.x, p.y, p.w, p.headerH)) {
-            state.draggingPanel = true;
-            state.panelOffsetX = x - p.x;
-            state.panelOffsetY = y - p.y;
+        if (hitRect(x, y, p.x, p.y, p.w, p.titleH)) {
+            state.dragTarget = 1;
+            state.dragOffsetX = x - state.panelX;
+            state.dragOffsetY = y - state.panelY;
             return;
         }
 
-        // Tabs: Main, Warp, Misc, Info
-        for (int i = 0; i < kTabCount; ++i) {
-            float tx = p.contentX + i * (p.tabW + p.tabGap);
+        if (state.minimized) return;
+
+        if (!state.loggedIn) {
+            float boxX = p.contentX;
+            float boxY = p.y + p.titleH + 18.0f;
+            float boxW = p.contentW;
+            float fieldY = boxY + 56.0f;
+            float fieldH = 44.0f;
+            float btnY = fieldY + fieldH + 14.0f;
+            float btnH = 44.0f;
+            float gap = 10.0f;
+            float w1 = (boxW - gap * 2.0f) * 0.34f;
+            float w2 = (boxW - gap * 2.0f) * 0.24f;
+            float w3 = boxW - gap * 2.0f - w1 - w2;
+
+            if (hitRect(x, y, boxX, btnY, w1, btnH)) {
+                setKeyInput(state, kExpectedLoginKey);
+                state.authError = false;
+                std::snprintf(state.authStatus, sizeof(state.authStatus), "Key terisi, tap LOGIN");
+                return;
+            }
+            if (hitRect(x, y, boxX + w1 + gap, btnY, w2, btnH)) {
+                popKeyChar(state);
+                return;
+            }
+            if (hitRect(x, y, boxX + w1 + gap + w2 + gap, btnY, w3, btnH)) {
+                if (std::strcmp(state.keyInput, kExpectedLoginKey) == 0) {
+                    state.loggedIn = true;
+                    state.authError = false;
+                    std::snprintf(state.authStatus, sizeof(state.authStatus), "Authenticated");
+                } else {
+                    state.loggedIn = false;
+                    state.authError = true;
+                    std::snprintf(state.authStatus, sizeof(state.authStatus), "Key salah! Coba lagi");
+                }
+                return;
+            }
+
+            float qY = btnY + btnH + 12.0f;
+            float qH = 38.0f;
+            float qw = (boxW - gap * 3.0f) / 4.0f;
+            if (hitRect(x, y, boxX, qY, qw, qH)) {
+                setKeyInput(state, "White");
+                return;
+            }
+            if (hitRect(x, y, boxX + qw + gap, qY, qw, qH)) {
+                setKeyInput(state, "Cat");
+                return;
+            }
+            if (hitRect(x, y, boxX + (qw + gap) * 2.0f, qY, qw, qH)) {
+                setKeyInput(state, "Enshii");
+                return;
+            }
+            if (hitRect(x, y, boxX + (qw + gap) * 3.0f, qY, qw, qH)) {
+                setKeyInput(state, "");
+                state.authError = false;
+                std::snprintf(state.authStatus, sizeof(state.authStatus), "Cleared");
+                return;
+            }
+            return;
+        }
+
+        // Tabs
+        for (int t = 0; t < 4; ++t) {
+            float tx = p.contentX + t * (p.tabW + p.tabGap);
             if (hitRect(x, y, tx, p.tabY, p.tabW, p.tabH)) {
-                state.activeTab = i;
+                state.activeTab = t;
                 return;
             }
         }
 
-        if (state.activeTab == 0) { // 1. Main (0:SkillDelay, 1:ItemDelay, 2:NoCastTime, 3:Walkthrough, 4:NoSkillMotion, 5:MoveSpeed)
-            constexpr int kMainRows = 6;
-            for (int i = 0; i < kMainRows; ++i) {
+        if (state.activeTab == 0) {
+            for (int i = 0; i < 6; ++i) {
                 float ry = p.startY + i * (p.rowH + p.rowGap);
                 if (!hitRect(x, y, p.contentX, ry, p.contentW, p.rowH)) continue;
 
@@ -242,220 +376,167 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
                 }
                 break;
             }
-        } else if (state.activeTab == 1) { // Warp (note di index 0, button di index 1 & 2)
-            float r1 = p.startY + 1 * (p.rowH + p.rowGap);
-            float r2 = p.startY + 2 * (p.rowH + p.rowGap);
-
-            if (hitRect(x, y, p.contentX, r1, p.contentW, p.rowH)) {
-                state.lastWarpId = 0;
-                LOGI("WARP CALL: Wind Ark (Use Item Teleport First)");
-            } else if (hitRect(x, y, p.contentX, r2, p.contentW, p.rowH)) {
-                state.lastWarpId = 1;
-                LOGI("WARP CALL: Wind Ark Boss (Use Item Teleport First)");
-            }
-        } else if (state.activeTab == 2) { // Misc
-            float r0 = p.startY + 0 * (p.rowH + p.rowGap);
-            float r1 = p.startY + 1 * (p.rowH + p.rowGap);
-
-            if (hitRect(x, y, p.contentX, r0, p.contentW, p.rowH)) {
-                float tx, ty, tw, th;
-                getSliderTrack(p, r0, tx, ty, tw, th);
-                state.activeSlider = 1;
-                applySliderValue(state, 1, x, tx, tw);
+        } else if (state.activeTab == 1) {
+            float r0 = p.startY;
+            float r1 = p.startY + (p.rowH + p.rowGap);
+            float halfW = (p.contentW - 10.0f) * 0.5f;
+            if (hitRect(x, y, p.contentX, r0, halfW, p.rowH)) {
+                state.selectedWarp = 0;
+            } else if (hitRect(x, y, p.contentX + halfW + 10.0f, r0, halfW, p.rowH)) {
+                state.selectedWarp = 1;
             } else if (hitRect(x, y, p.contentX, r1, p.contentW, p.rowH)) {
-                float tx, ty, tw, th;
-                getSliderTrack(p, r1, tx, ty, tw, th);
-                state.activeSlider = 2;
-                applySliderValue(state, 2, x, tx, tw);
+                state.lastWarpId = state.selectedWarp;
+                std::snprintf(state.warpStatus, sizeof(state.warpStatus),
+                              state.selectedWarp == 0 ? "Queued Wind Ark" : "Queued Wind Ark Boss");
             }
-        } else if (state.activeTab == 3) { // Info
-            float r0 = p.startY + 0 * (p.rowH + p.rowGap);
-            float r1 = p.startY + 1 * (p.rowH + p.rowGap);
-
-            if (hitRect(x, y, p.contentX, r0, p.contentW, p.rowH)) {
+        } else if (state.activeTab == 2) {
+            for (int i = 0; i < 4; ++i) {
+                float ry = p.startY + i * (p.rowH + p.rowGap);
+                if (!hitRect(x, y, p.contentX, ry, p.contentW, p.rowH)) continue;
+                int sliderId = i + 1;
                 float tx, ty, tw, th;
-                getSliderTrack(p, r0, tx, ty, tw, th);
-                state.activeSlider = 3;
-                applySliderValue(state, 3, x, tx, tw);
-            } else if (hitRect(x, y, p.contentX, r1, p.contentW, p.rowH)) {
-                float tx, ty, tw, th;
-                getSliderTrack(p, r1, tx, ty, tw, th);
-                state.activeSlider = 4;
-                applySliderValue(state, 4, x, tx, tw);
+                getSliderTrack(p, ry, tx, ty, tw, th);
+                state.activeSlider = sliderId;
+                applySliderValue(state, sliderId, x, tx, tw);
+                break;
             }
         }
-    } else if (action == 1) { // MOVE
-        if (state.draggingBtn) {
-            float dist = std::hypot(x - state.btnDownX, y - state.btnDownY);
-            if (dist >= kDragThreshold) state.btnMoved = true;
-            if (state.btnMoved) {
-                state.btnX = x - state.btnOffsetX;
-                state.btnY = y - state.btnOffsetY;
-                clampButton(state);
-            }
-             } else if (state.activeSlider != -1) {
+    } else if (action == 2) { // MOVE
+        if (state.dragTarget == 1) {
+            state.panelX = x - state.dragOffsetX;
+            state.panelY = y - state.dragOffsetY;
+            state.movedDuringDrag = true;
+        } else if (state.dragTarget == 2) {
+            state.hideBtnX = x - state.dragOffsetX;
+            state.hideBtnY = y - state.dragOffsetY;
+            state.movedDuringDrag = true;
+        } else if (state.activeSlider != -1 && state.loggedIn) {
             float rowY = p.startY;
             if (state.activeSlider == 0) rowY = p.startY + 5 * (p.rowH + p.rowGap);
             else if (state.activeSlider == 1) rowY = p.startY + 0 * (p.rowH + p.rowGap);
             else if (state.activeSlider == 2) rowY = p.startY + 1 * (p.rowH + p.rowGap);
-            else if (state.activeSlider == 3) rowY = p.startY + 0 * (p.rowH + p.rowGap);
-            else if (state.activeSlider == 4) rowY = p.startY + 1 * (p.rowH + p.rowGap);
+            else if (state.activeSlider == 3) rowY = p.startY + 2 * (p.rowH + p.rowGap);
+            else if (state.activeSlider == 4) rowY = p.startY + 3 * (p.rowH + p.rowGap);
 
             float tx, ty, tw, th;
             getSliderTrack(p, rowY, tx, ty, tw, th);
             applySliderValue(state, state.activeSlider, x, tx, tw);
-        } else if (state.draggingPanel) {
-            state.panelX = x - state.panelOffsetX;
-            state.panelY = y - state.panelOffsetY;
-            PanelRect np = computePanelRect(state);
-            state.panelX = np.x;
-            state.panelY = np.y;
         }
-    } else { // UP / CANCEL
-        if (state.draggingBtn && !state.btnMoved) {
+    } else if (action == 1) { // UP
+        if (state.dragTarget == 2 && !state.movedDuringDrag) {
             state.visible = !state.visible;
         }
-        state.draggingBtn = false;
-        state.btnMoved = false;
-        state.draggingPanel = false;
+        state.dragTarget = 0;
+        state.movedDuringDrag = false;
         state.activeSlider = -1;
     }
 }
 
 void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, int font) {
-    state.screenW = screenW;
-    state.screenH = screenH;
-    clampButton(state);
+    (void)screenW;
+    (void)screenH;
 
-    float alpha = std::clamp(state.panelAlpha, 0.35f, 1.0f);
-    unsigned char panelA = static_cast<unsigned char>(alpha * 255.0f);
-
-    // Tombol floating HIDE / MENU (bisa di-drag)
+    // HIDE / MENU button
     nvgBeginPath(vg);
-    nvgRoundedRect(vg, state.btnX, state.btnY, state.btnW, state.btnH, 8.0f);
-    nvgFillColor(vg, state.draggingBtn ? nvgRGBA(59, 130, 246, 235) : nvgRGBA(24, 29, 38, 225));
+    nvgRoundedRect(vg, state.hideBtnX, state.hideBtnY, state.hideBtnW, state.hideBtnH, 6.0f);
+    nvgFillColor(vg, nvgRGBA(28, 33, 43, 235));
     nvgFill(vg);
-
-    if (font >= 0) {
-        nvgFontFaceId(vg, font);
-        nvgFontSize(vg, 18.0f);
-        nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
-        nvgFillColor(vg, nvgRGBA(235, 240, 248, 255));
-        nvgText(vg, state.btnX + state.btnW * 0.5f, state.btnY + state.btnH * 0.5f,
-                state.visible ? "HIDE" : "MENU", nullptr);
-    }
+    drawText(vg, font, state.hideBtnX + state.hideBtnW * 0.5f, state.hideBtnY + state.hideBtnH * 0.5f + 1.0f,
+             15.0f, nvgRGBA(236, 242, 252, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE,
+             state.visible ? "HIDE" : "MENU");
 
     if (!state.visible) return;
 
-    PanelRect p = computePanelRect(state);
+    PanelLayout p = calcLayout(state);
+    unsigned char alphaByte = static_cast<unsigned char>(std::clamp(state.menuAlpha, 0.35f, 1.0f) * 255.0f);
 
-    // Panel utama
     nvgBeginPath(vg);
-    nvgRoundedRect(vg, p.x, p.y, p.w, p.h, 12.0f * p.scale);
-    nvgFillColor(vg, nvgRGBA(16, 20, 28, panelA));
+    nvgRoundedRect(vg, p.x, p.y, p.w, state.minimized ? p.titleH : p.h, 8.0f);
+    nvgFillColor(vg, nvgRGBA(24, 29, 38, alphaByte));
     nvgFill(vg);
 
-    // Header
     nvgBeginPath(vg);
-    nvgRoundedRect(vg, p.x, p.y, p.w, p.headerH, 12.0f * p.scale);
-    nvgFillColor(vg, nvgRGBA(28, 35, 48, panelA));
+    nvgRoundedRect(vg, p.x, p.y, p.w, p.titleH, 8.0f);
+    nvgFillColor(vg, nvgRGBA(33, 40, 52, alphaByte));
     nvgFill(vg);
 
-    if (font >= 0) {
-        nvgFontFaceId(vg, font);
-        nvgFontSize(vg, 18.0f * p.scale);
-        nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
-        nvgFillColor(vg, nvgRGBA(235, 240, 248, 255));
-        nvgText(vg, p.x + 14.0f * p.scale, p.y + p.headerH * 0.5f, "IRUNA NANOVG MOD", nullptr);
+    drawText(vg, font, p.x + 14.0f, p.y + p.titleH * 0.5f + 1.0f, 15.0f,
+             nvgRGBA(235, 242, 255, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "IRUNA NANOVG MOD");
+
+    if (state.minimized) return;
+
+    if (!state.loggedIn) {
+        drawLoginView(vg, p, state, font);
+        return;
     }
 
-    // Tabs: Main, Warp, Misc, Info
-    const char* tabs[kTabCount] = {"Main", "Warp", "Misc", "Info"};
-    for (int i = 0; i < kTabCount; ++i) {
-        float tx = p.contentX + i * (p.tabW + p.tabGap);
-        bool active = (state.activeTab == i);
-
+    const char* tabs[4] = {"Main", "Warp", "Misc", "Info"};
+    for (int t = 0; t < 4; ++t) {
+        float tx = p.contentX + t * (p.tabW + p.tabGap);
+        bool active = (state.activeTab == t);
         nvgBeginPath(vg);
-        nvgRoundedRect(vg, tx, p.tabY, p.tabW, p.tabH, 7.0f * p.scale);
-        nvgFillColor(vg, active ? nvgRGBA(59, 130, 246, 255) : nvgRGBA(38, 45, 58, 235));
+        nvgRoundedRect(vg, tx, p.tabY, p.tabW, p.tabH, 5.0f);
+        nvgFillColor(vg, active ? nvgRGBA(44, 126, 238, 255) : nvgRGBA(45, 53, 68, 235));
         nvgFill(vg);
-
-        if (font >= 0) {
-            nvgFontSize(vg, 15.0f * p.scale);
-            nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
-            nvgFillColor(vg, nvgRGBA(240, 245, 252, 255));
-            nvgText(vg, tx + p.tabW * 0.5f, p.tabY + p.tabH * 0.5f, tabs[i], nullptr);
-        }
+        drawText(vg, font, tx + p.tabW * 0.5f, p.tabY + p.tabH * 0.5f + 1.0f, 14.0f,
+                 nvgRGBA(245, 248, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, tabs[t]);
     }
 
-    if (state.activeTab == 0) { // 1. Main
+    if (state.activeTab == 0) {
         drawToggleRow(vg, p, 0, "Skill Delay", state.skillDelay, font);
-drawToggleRow(vg, p, 1, "Item Delay", state.itemDelay, font);
-drawToggleRow(vg, p, 2, "No Cast Time", state.noCastTime, font);
-drawToggleRow(vg, p, 3, "Walkthrough", state.walkthrough, font);
-drawToggleRow(vg, p, 4, "No Skill Motion", state.noSkillMotion, font);
+        drawToggleRow(vg, p, 1, "Item Delay", state.itemDelay, font);
+        drawToggleRow(vg, p, 2, "No Cast Time", state.noCastTime, font);
+        drawToggleRow(vg, p, 3, "Walkthrough", state.walkthrough, font);
+        drawToggleRow(vg, p, 4, "No Skill Motion", state.noSkillMotion, font);
 
-char speedVal[32];
-std::snprintf(speedVal, sizeof(speedVal), "%.1f / 10.0", state.movementSpeed);
-drawSliderRow(vg, p, 5, "Movement Speed", speedVal, state.movementSpeed / 10.0f, font);
-    } else if (state.activeTab == 1) { // 2. Warp
-        // Note
-        float r0 = p.startY + 0 * (p.rowH + p.rowGap);
+        char speedVal[32];
+        std::snprintf(speedVal, sizeof(speedVal), "%.1f / 10.0", state.movementSpeed);
+        drawSliderRow(vg, p, 5, "Movement Speed", speedVal, (state.movementSpeed - 1.0f) / 9.0f, font);
+    } else if (state.activeTab == 1) {
+        float r0 = p.startY;
+        float r1 = p.startY + (p.rowH + p.rowGap);
+        float halfW = (p.contentW - 10.0f) * 0.5f;
+
         nvgBeginPath(vg);
-        nvgRoundedRect(vg, p.contentX, r0, p.contentW, p.rowH * 0.85f, 8.0f * p.scale);
-        nvgFillColor(vg, nvgRGBA(120, 53, 15, 210));
+        nvgRoundedRect(vg, p.contentX, r0, halfW, p.rowH, 6.0f);
+        nvgFillColor(vg, state.selectedWarp == 0 ? nvgRGBA(44, 126, 238, 255) : nvgRGBA(42, 49, 63, 235));
         nvgFill(vg);
+        drawText(vg, font, p.contentX + halfW * 0.5f, r0 + p.rowH * 0.5f + 1.0f, 14.0f,
+                 nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, "Wind Ark");
 
-        if (font >= 0) {
-            nvgFontFaceId(vg, font);
-            nvgFontSize(vg, 15.0f * p.scale);
-            nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
-            nvgFillColor(vg, nvgRGBA(254, 243, 199, 255));
-            nvgText(vg, p.contentX + 14.0f * p.scale, r0 + p.rowH * 0.425f,
-                    "Note: Use Item Teleport First", nullptr);
-        }
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, p.contentX + halfW + 10.0f, r0, halfW, p.rowH, 6.0f);
+        nvgFillColor(vg, state.selectedWarp == 1 ? nvgRGBA(44, 126, 238, 255) : nvgRGBA(42, 49, 63, 235));
+        nvgFill(vg);
+        drawText(vg, font, p.contentX + halfW + 10.0f + halfW * 0.5f, r0 + p.rowH * 0.5f + 1.0f, 14.0f,
+                 nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, "Wind Ark Boss");
 
-        const char* warps[2] = {"Wind Ark", "Wind Ark Boss"};
-        for (int i = 0; i < 2; ++i) {
-            float ry = p.startY + (i + 1) * (p.rowH + p.rowGap);
-            bool selected = (state.lastWarpId == i);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, p.contentX, r1, p.contentW, p.rowH, 6.0f);
+        nvgFillColor(vg, nvgRGBA(24, 158, 92, 255));
+        nvgFill(vg);
+        drawText(vg, font, p.contentX + p.contentW * 0.5f, r1 + p.rowH * 0.5f + 1.0f, 15.0f,
+                 nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, "CALL WARP");
 
-            nvgBeginPath(vg);
-            nvgRoundedRect(vg, p.contentX, ry, p.contentW, p.rowH, 8.0f * p.scale);
-            nvgFillColor(vg, selected ? nvgRGBA(37, 99, 235, 240) : nvgRGBA(28, 34, 45, 230));
-            nvgFill(vg);
+        drawText(vg, font, p.contentX, r1 + p.rowH + 24.0f, 14.0f,
+                 nvgRGBA(185, 198, 218, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, state.warpStatus);
+    } else if (state.activeTab == 2) {
+        char atkTxt[32], sklTxt[32], alpTxt[32], sclTxt[32];
+        std::snprintf(atkTxt, sizeof(atkTxt), "%dx (1-100)", state.multiAttack);
+        std::snprintf(sklTxt, sizeof(sklTxt), "%dx (hook max 5)", state.multiSkill);
+        std::snprintf(alpTxt, sizeof(alpTxt), "%d%%", static_cast<int>(state.menuAlpha * 100.0f));
+        std::snprintf(sclTxt, sizeof(sclTxt), "%.2f", state.uiScale);
 
-            if (font >= 0) {
-                nvgFontSize(vg, 16.0f * p.scale);
-                nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
-                nvgFillColor(vg, nvgRGBA(235, 240, 248, 255));
-                nvgText(vg, p.contentX + 14.0f * p.scale, ry + p.rowH * 0.5f, warps[i], nullptr);
-
-                nvgTextAlign(vg, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
-                nvgFillColor(vg, nvgRGBA(147, 197, 253, 255));
-                nvgText(vg, p.contentX + p.contentW - 14.0f * p.scale, ry + p.rowH * 0.5f,
-                        selected ? "CALLED" : "CALL", nullptr);
-            }
-        }
-    } else if (state.activeTab == 2) { // 3. Misc
-        char atkVal[32];
-        std::snprintf(atkVal, sizeof(atkVal), "%d / 100", state.multiAttack);
-        drawSliderRow(vg, p, 0, "Multi Attack", atkVal,
-                      static_cast<float>(state.multiAttack - 1) / 99.0f, font);
-
-        char sklVal[32];
-        std::snprintf(sklVal, sizeof(sklVal), "%d / 10", state.multiSkill);
-        drawSliderRow(vg, p, 1, "Multi Skill", sklVal,
-                      static_cast<float>(state.multiSkill - 1) / 9.0f, font);
-    } else { // 4. Info
-        char alphaVal[32];
-        std::snprintf(alphaVal, sizeof(alphaVal), "%.0f%%", state.panelAlpha * 100.0f);
-        drawSliderRow(vg, p, 0, "Transparency", alphaVal,
-                      (state.panelAlpha - 0.35f) / 0.65f, font);
-
-        char scaleVal[32];
-        std::snprintf(scaleVal, sizeof(scaleVal), "%.0f%%", state.uiScale * 100.0f);
-        drawSliderRow(vg, p, 1, "Tab & Menu Size", scaleVal,
-                      (state.uiScale - 0.75f) / 0.75f, font);
+        drawSliderRow(vg, p, 0, "Multi Attack", atkTxt, (state.multiAttack - 1) / 99.0f, font);
+        drawSliderRow(vg, p, 1, "Multi Skill", sklTxt, (state.multiSkill - 1) / 4.0f, font);
+        drawSliderRow(vg, p, 2, "Menu Alpha", alpTxt, (state.menuAlpha - 0.35f) / 0.65f, font);
+        drawSliderRow(vg, p, 3, "UI Scale", sclTxt, (state.uiScale - 0.80f) / 0.45f, font);
+    } else {
+        drawText(vg, font, p.contentX, p.startY + 12.0f, 15.0f,
+                 nvgRGBA(232, 238, 248, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "Target: com.asobimo.iruna_en (arm64-v8a)");
+        drawText(vg, font, p.contentX, p.startY + 42.0f, 14.0f,
+                 nvgRGBA(175, 189, 210, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "Renderer: NanoVG GLES3 + DobbyHook");
+        drawText(vg, font, p.contentX, p.startY + 72.0f, 14.0f,
+                 nvgRGBA(120, 224, 165, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "Auth: Verified");
     }
 }
