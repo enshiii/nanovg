@@ -38,13 +38,16 @@ jobs:
 
       - name: Build libiruna_nanovg.so (arm64-v8a)
         run: |
-          ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=jni/Android.mk NDK_LIBS_OUT=libs
-          ls -lh libs/arm64-v8a/libiruna_nanovg.so
+          ndk-build \
+            NDK_PROJECT_PATH=iruna_nanovg_mod \
+            APP_BUILD_SCRIPT=iruna_nanovg_mod/jni/Android.mk \
+            NDK_APPLICATION_MK=iruna_nanovg_mod/jni/Application.mk \
+            NDK_LIBS_OUT=iruna_nanovg_mod/libs
+          ls -lh iruna_nanovg_mod/libs/arm64-v8a/libiruna_nanovg.so
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: iruna-nanovg-arm64-v8a
-          path: libs/arm64-v8a/libiruna_nanovg.so
+          path: iruna_nanovg_mod/libs/arm64-v8a/libiruna_nanovg.so
           if-no-files-found: error
-          
