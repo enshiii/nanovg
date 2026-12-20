@@ -24,10 +24,13 @@ jobs:
 
       - name: Clone NanoVG
         run: |
-          mkdir -p external
-          if [ ! -d external/nanovg/.git ]; then
+          mkdir -p external/nanovg
+          if [ ! -f external/nanovg/src/nanovg.c ]; then
+            rm -rf external/nanovg
             git clone --depth 1 https://github.com/memononen/nanovg.git external/nanovg
           fi
+          ls -lh external/nanovg/src/nanovg.c
+
 
       - name: Setup Android NDK r26d
         run: |
