@@ -156,6 +156,7 @@ void initDefaultMenu(MenuState& state) {
 
     state.skillDelay = false;
     state.itemDelay = false;
+    state.noCastTime = false;
     state.walkthrough = false;
     state.noSkillMotion = false;
     state.movementSpeed = 1.0f;
@@ -169,7 +170,7 @@ void initDefaultMenu(MenuState& state) {
     state.panelAlpha = 0.92f;
 
     state.panelW = 580.0f;
-    state.panelH = 385.0f;
+    state.panelH = 435.0f;
     state.panelX = 110.0f;
     state.panelY = 100.0f;
 
@@ -228,6 +229,8 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
             float r2 = p.startY + 2 * (p.rowH + p.rowGap);
             float r3 = p.startY + 3 * (p.rowH + p.rowGap);
             float r4 = p.startY + 4 * (p.rowH + p.rowGap);
+            float r5 = p.startY + 5 * (p.rowH + p.rowGap);
+            
 
             if (hitRect(x, y, p.contentX, r0, p.contentW, p.rowH)) state.skillDelay = !state.skillDelay;
             else if (hitRect(x, y, p.contentX, r1, p.contentW, p.rowH)) state.itemDelay = !state.itemDelay;
@@ -292,7 +295,7 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
             }
         } else if (state.activeSlider != -1) {
             float rowY = p.startY;
-            if (state.activeSlider == 0) rowY = p.startY + 4 * (p.rowH + p.rowGap);
+            if (state.activeSlider == 0) rowY = p.startY + 5 * (p.rowH + p.rowGap);
             else if (state.activeSlider == 1) rowY = p.startY + 0 * (p.rowH + p.rowGap);
             else if (state.activeSlider == 2) rowY = p.startY + 1 * (p.rowH + p.rowGap);
             else if (state.activeSlider == 3) rowY = p.startY + 0 * (p.rowH + p.rowGap);
@@ -387,13 +390,14 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
 
     if (state.activeTab == 0) { // 1. Main
         drawToggleRow(vg, p, 0, "Skill Delay", state.skillDelay, font);
-        drawToggleRow(vg, p, 1, "Item Delay", state.itemDelay, font);
-        drawToggleRow(vg, p, 2, "Walkthrough", state.walkthrough, font);
-        drawToggleRow(vg, p, 3, "No Skill Motion", state.noSkillMotion, font);
+drawToggleRow(vg, p, 1, "Item Delay", state.itemDelay, font);
+drawToggleRow(vg, p, 2, "No Cast Time", state.noCastTime, font);
+drawToggleRow(vg, p, 3, "Walkthrough", state.walkthrough, font);
+drawToggleRow(vg, p, 4, "No Skill Motion", state.noSkillMotion, font);
 
-        char speedVal[32];
-        std::snprintf(speedVal, sizeof(speedVal), "%.1f / 10.0", state.movementSpeed);
-        drawSliderRow(vg, p, 4, "Movement Speed", speedVal, state.movementSpeed / 10.0f, font);
+char speedVal[32];
+std::snprintf(speedVal, sizeof(speedVal), "%.1f / 10.0", state.movementSpeed);
+drawSliderRow(vg, p, 5, "Movement Speed", speedVal, state.movementSpeed / 10.0f, font);
     } else if (state.activeTab == 1) { // 2. Warp
         // Note
         float r0 = p.startY + 0 * (p.rowH + p.rowGap);
