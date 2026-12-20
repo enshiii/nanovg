@@ -621,6 +621,30 @@ Java_com_example_mod_TouchBridge_nativeOnTouch(JNIEnv*, jclass, jint action, jfl
     syncWarpRequestFromMenu();
 }
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_example_mod_TouchBridge_nativeConsumeKeyboardRequest(JNIEnv*, jclass) {
+    bool req = g_menu.requestKeyboard;
+    g_menu.requestKeyboard = false;
+    return req ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_example_mod_TouchBridge_nativeSetKeyInput(JNIEnv* env, jclass, jstring keyObj) {
+    if (!env || !keyObj) {
+        setMenuKeyInput(g_menu, "");
+        return;
+    }
+    const char* chars = env->GetStringUTFChars(keyObj, nullptr);
+    if (!chars) return;
+    setMenuKeyInput(g_menu, chars);
+    env->ReleaseStringUTFChars(keyObj, chars);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_example_mod_TouchBridge_nativeSubmitLogin(JNIEnv*, jclass) {
+    return verifyMenuLogin(g_menu) ? JNI_TRUE : JNI_FALSE;
+}
+
 __attribute__((constructor))
 static void onLibraryLoad() {
     pthread_t tEgl;
