@@ -4,7 +4,9 @@
 #include <pthread.h>
 #include <dlfcn.h>
 #include <unistd.h>
+#include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <android/log.h>
 
@@ -23,8 +25,19 @@ int g_font = -1;
 bool g_inited = false;
 MenuState g_menu;
 
+std::atomic<int> g_lastSeenWarpId{-1};
+std::atomic<int> g_pendingWarpId{-1};
+std::atomic<bool> g_gameHooksInstalled{false};
+
 using eglSwapBuffers_fn = EGLBoolean (*)(EGLDisplay, EGLSurface);
 eglSwapBuffers_fn orig_eglSwapBuffers = nullptr;
+
+// Contoh tipe fungsi target (isi RVA setelah verifikasi dump APK aktif)
+using SetBoolFn = void (*)(void* instance, bool value);
+using SetFloatFn = void (*)(void* instance, float value);
+
+SetBoolFn orig_setWalkthrough = nullptr;
+SetFloatFn orig_setMoveSpeed = nullptr;
 
 bool isLibraryLoaded(const char* name) {
     FILE* fp = std::fopen("/proc/self/maps", "r");
@@ -39,6 +52,53 @@ bool isLibraryLoaded(const char* name) {
     }
     std::fclose(fp);
     return found;
+}
+
+uintptr_t getLibBase(const char* name) {
+    FILE* fp = std::fopen("/proc/self/maps", "r");
+    if (!fp) return 0;
+    char line[512];
+    uintptr_t base = 0;
+    while (std::fgets(line, sizeof(line), fp)) {
+        if (std::strstr(line, name)) {
+            base = static_cast<uintptr_t>(std::strtoull(line, nullptr, 16));
+            break;
+        }
+    }
+    std::fclose(fp);
+    return base;
+}
+
+void syncWarpRequestFromMenu() {
+    int currentWarp = g_menu.lastWarpId;
+    int prevSeen = g_lastSeenWarpId.load(std::memory_order_acquire);
+    if (currentWarp != -1 && currentWarp != prevSeen) {
+        g_lastSeenWarpId.store(currentWarp, std::memory_order_release);
+        g_pendingWarpId.store(currentWarp, std::memory_order_release);
+    }
+}
+
+void processPendingWarpOnRenderThread() {
+    int warpId = g_pendingWarpId.exchange(-1, std::memory_order_acq_rel);
+    if (warpId == -1) return;
+
+    if (warpId == 0) {
+        LOGI("EXECUTE WARP: Wind Ark (Use Item Teleport First)");
+        // Panggil fungsi caller Wind Ark di sini setelah alamat/offset terkonfirmasi.
+    } else if (warpId == 1) {
+        LOGI("EXECUTE WARP: Wind Ark Boss (Use Item Teleport First)");
+        // Panggil fungsi caller Wind Ark Boss di sini setelah alamat/offset terkonfirmasi.
+    }
+}
+
+void hooked_setWalkthrough(void* instance, bool value) {
+    bool effective = g_menu.walkthrough ? true : value;
+    if (orig_setWalkthrough) orig_setWalkthrough(instance, effective);
+}
+
+void hooked_setMoveSpeed(void* instance, float value) {
+    float effective = (g_menu.movementSpeed > 0.0f) ? g_menu.movementSpeed : value;
+    if (orig_setMoveSpeed) orig_setMoveSpeed(instance, effective);
 }
 
 void ensureInit() {
@@ -73,6 +133,8 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
 
         if (w > 100 && h > 100) {
             ensureInit();
+            processPendingWarpOnRenderThread();
+
             if (g_vg) {
                 GLint prevViewport[4] = {0};
                 GLint prevScissor[4] = {0};
@@ -178,7 +240,7 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
     return orig_eglSwapBuffers ? orig_eglSwapBuffers(dpy, surface) : EGL_FALSE;
 }
 
-void* hookThread(void*) {
+void* eglHookThread(void*) {
     while (!isLibraryLoaded("libEGL.so")) {
         usleep(200000);
     }
@@ -197,16 +259,46 @@ void* hookThread(void*) {
     }
     return nullptr;
 }
+
+void* gameHookThread(void*) {
+    while (!isLibraryLoaded("libil2cpp.so")) {
+        usleep(300000);
+    }
+
+    uintptr_t base = getLibBase("libil2cpp.so");
+    LOGI("libil2cpp base=%p", reinterpret_cast<void*>(base));
+
+    // Pasang DobbyHook di sini setelah RVA/offset versi APK aktif terverifikasi:
+    // constexpr uintptr_t kRvaWalkthrough = 0x0;
+    // constexpr uintptr_t kRvaMoveSpeed   = 0x0;
+    // if (base && kRvaWalkthrough) {
+    //     DobbyHook(reinterpret_cast<void*>(base + kRvaWalkthrough),
+    //               reinterpret_cast<void*>(hooked_setWalkthrough),
+    //               reinterpret_cast<void**>(&orig_setWalkthrough));
+    // }
+    // if (base && kRvaMoveSpeed) {
+    //     DobbyHook(reinterpret_cast<void*>(base + kRvaMoveSpeed),
+    //               reinterpret_cast<void*>(hooked_setMoveSpeed),
+    //               reinterpret_cast<void**>(&orig_setMoveSpeed));
+    // }
+
+    g_gameHooksInstalled.store(true, std::memory_order_release);
+    return nullptr;
+}
 } // namespace
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_example_mod_TouchBridge_nativeOnTouch(JNIEnv*, jclass, jint action, jfloat x, jfloat y) {
     LOGI("touch action=%d x=%.1f y=%.1f", action, x, y);
     onTouchEvent(g_menu, action, x, y);
+    syncWarpRequestFromMenu();
 }
 
 __attribute__((constructor))
 static void onLibraryLoad() {
-    pthread_t t;
-    pthread_create(&t, nullptr, hookThread, nullptr);
+    pthread_t tEgl;
+    pthread_create(&tEgl, nullptr, eglHookThread, nullptr);
+
+    pthread_t tGame;
+    pthread_create(&tGame, nullptr, gameHookThread, nullptr);
 }
