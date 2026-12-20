@@ -559,7 +559,7 @@ void* gameHookThread(void*) {
                                     reinterpret_cast<void*>(hook_getCastTime),
                                     reinterpret_cast<void**>(&orig_getCastTime));
         LOGI("DobbyHook getCastTime ret=%d", retCastTime);
-    }
+
     float hook_getDelayTime(void* instance) {
     static int hitLogs = 0;
     if (g_menu.skillDelay) {
