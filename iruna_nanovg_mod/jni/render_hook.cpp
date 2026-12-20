@@ -560,6 +560,11 @@ void* gameHookThread(void*) {
                                     reinterpret_cast<void**>(&orig_getCastTime));
         LOGI("DobbyHook getCastTime ret=%d", retCastTime);
     }
+    static int logCountDelay = 0;
+if (g_menu.skillDelay && logCountDelay++ < 5) {
+    LOGI("hook_getDelayTime active -> return 0.0f");
+}
+
 #endif
     LOGI("Game hooks done");
     return nullptr;
