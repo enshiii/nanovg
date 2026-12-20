@@ -7,6 +7,7 @@ struct MenuState {
     // 1. Main
     bool skillDelay = false;
     bool itemDelay = false;
+    bool noCastTime = false;
     bool walkthrough = false;
     bool noSkillMotion = false;
     float movementSpeed = 1.0f; // 0.0f - 10.0f
@@ -26,7 +27,7 @@ struct MenuState {
     float panelX = 110.0f;
     float panelY = 100.0f;
     float panelW = 580.0f;
-    float panelH = 385.0f;
+    float panelH = 435.0f;
 
     // Posisi tombol floating HIDE/MENU (bisa di-drag)
     float btnX = 40.0f;
