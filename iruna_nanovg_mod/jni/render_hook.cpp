@@ -3,11 +3,15 @@
 #include <jni.h>
 #include <pthread.h>
 #include <dlfcn.h>
+#include <sys/mman.h>
 #include <unistd.h>
 #include <atomic>
+#include <cctype>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 #include <android/log.h>
 
 #include "nanovg.h"
@@ -20,6 +24,33 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "IRUNA_NVG", __VA_ARGS__)
 
 namespace {
+constexpr const char* kTargetLibName = "libil2cpp.so";
+
+constexpr uintptr_t PLAYER_IS_FLY_OFFSET = 0xB4;
+constexpr uintptr_t PLAYER_GM_SPEED_OFFSET = 0x258;
+
+constexpr int32_t TARGET_WARP8_AREA_ID = 80000;
+constexpr int32_t TARGET_WARP8_X       = 5000;
+constexpr int32_t TARGET_WARP8_Z       = 5000;
+
+constexpr int32_t TARGET_WARP9_AREA_ID = 80010;
+constexpr int32_t TARGET_WARP9_X       = 5000;
+constexpr int32_t TARGET_WARP9_Z       = 5000;
+
+constexpr const char* kRvaItemDelay     = "0x21AC938";
+constexpr const char* kHexItemDelayRet  = "C0 03 5F D6";
+
+constexpr const char* kRvaNoCastTime    = "0x249394C";
+constexpr const char* kRvaNoSkillDelay  = "0x24950F4";
+constexpr const char* kRvaNoSkillMotion = "0x24B5150";
+constexpr const char* kHexRetZero       = "00 00 80 52 C0 03 5F D6";
+
+constexpr uintptr_t kRvaPlayerGetInstance = 0x21B6B58;
+constexpr uintptr_t kRvaPlayerMove        = 0x21CD930;
+constexpr uintptr_t kRvaSetWarp           = 0x28D42C4;
+constexpr uintptr_t kRvaMonsterToAttack   = 0x208CB84;
+constexpr uintptr_t kRvaSkillUse          = 0x208CBFC;
+
 NVGcontext* g_vg = nullptr;
 int g_font = -1;
 bool g_inited = false;
@@ -27,17 +58,43 @@ MenuState g_menu;
 
 std::atomic<int> g_lastSeenWarpId{-1};
 std::atomic<int> g_pendingWarpId{-1};
-std::atomic<bool> g_gameHooksInstalled{false};
+
+std::atomic<bool> g_playerIsFly{false};
+std::atomic<float> g_playerGmSpeed{1.0f};
+std::atomic<bool> g_gmSpeedOverrideEnabled{false};
+std::atomic<uintptr_t> g_lastPlayerInstance{0};
+std::atomic<uintptr_t> g_lastWarpInstance{0};
+
+std::atomic<int> g_monsterAttackRepeat{1};
+std::atomic<int> g_skillUseRepeat{1};
+
+struct PatchBackup {
+    uintptr_t addr = 0;
+    std::vector<uint8_t> origBytes;
+    bool applied = false;
+};
+
+PatchBackup g_patchItemDelay;
+PatchBackup g_patchNoCastTime;
+PatchBackup g_patchNoSkillDelay;
+PatchBackup g_patchNoSkillMotion;
+
+bool g_prevSkillDelay = false;
+bool g_prevItemDelay = false;
+bool g_prevWalkthrough = false;
+bool g_prevNoSkillMotion = false;
+float g_prevMoveSpeed = -1.0f;
+int g_prevMultiAttack = -1;
+int g_prevMultiSkill = -1;
 
 using eglSwapBuffers_fn = EGLBoolean (*)(EGLDisplay, EGLSurface);
 eglSwapBuffers_fn orig_eglSwapBuffers = nullptr;
 
-// Contoh tipe fungsi target (isi RVA setelah verifikasi dump APK aktif)
-using SetBoolFn = void (*)(void* instance, bool value);
-using SetFloatFn = void (*)(void* instance, float value);
-
-SetBoolFn orig_setWalkthrough = nullptr;
-SetFloatFn orig_setMoveSpeed = nullptr;
+void* (*orig_Player_get_Instance)() = nullptr;
+void (*orig_Player_Move)(void* instance) = nullptr;
+void (*orig_setWarp)(void* instance, int areaID, int warpX, int warpZ) = nullptr;
+void (*orig_MonsterToAttack)(void* instance, int monsterID, int skillID) = nullptr;
+void (*orig_SkillUse)(void* instance, int16_t skillID, int8_t skillLv, int32_t targetUUID, int8_t targetKind) = nullptr;
 
 bool isLibraryLoaded(const char* name) {
     FILE* fp = std::fopen("/proc/self/maps", "r");
@@ -69,6 +126,228 @@ uintptr_t getLibBase(const char* name) {
     return base;
 }
 
+bool is_valid_ptr(void* instance, uintptr_t& outAddr) {
+#if defined(__aarch64__)
+    if (instance == nullptr) return false;
+    uintptr_t addr = reinterpret_cast<uintptr_t>(instance);
+    if (addr < 0x10000ULL || addr >= 0x0000800000000000ULL || (addr & 0x7ULL) != 0) {
+        return false;
+    }
+    outAddr = addr;
+    return true;
+#else
+    (void)instance;
+    (void)outAddr;
+    return false;
+#endif
+}
+
+bool parseHexBytes(const char* hexStr, std::vector<uint8_t>& out) {
+    out.clear();
+    const char* p = hexStr;
+    while (*p) {
+        while (*p && std::isspace(static_cast<unsigned char>(*p))) ++p;
+        if (!*p) break;
+        char buf[3] = {p[0], p[1], '\0'};
+        if (!buf[1]) return false;
+        out.push_back(static_cast<uint8_t>(std::strtoul(buf, nullptr, 16)));
+        p += 2;
+    }
+    return !out.empty();
+}
+
+bool writeMemory(uintptr_t addr, const uint8_t* data, size_t len) {
+#if defined(__aarch64__)
+    long pageSize = sysconf(_SC_PAGESIZE);
+    uintptr_t pageStart = addr & ~(static_cast<uintptr_t>(pageSize) - 1);
+    uintptr_t pageEnd = (addr + len + pageSize - 1) & ~(static_cast<uintptr_t>(pageSize) - 1);
+    size_t protLen = pageEnd - pageStart;
+
+    if (mprotect(reinterpret_cast<void*>(pageStart), protLen, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        return false;
+    }
+    std::memcpy(reinterpret_cast<void*>(addr), data, len);
+    __builtin___clear_cache(reinterpret_cast<char*>(pageStart), reinterpret_cast<char*>(pageEnd));
+    mprotect(reinterpret_cast<void*>(pageStart), protLen, PROT_READ | PROT_EXEC);
+    return true;
+#else
+    (void)addr;
+    (void)data;
+    (void)len;
+    return false;
+#endif
+}
+
+void applyPatchSwitch(PatchBackup& backup, const char* rvaStr, const char* hexBytes, bool enable) {
+#if defined(__aarch64__)
+    uintptr_t base = getLibBase(kTargetLibName);
+    if (!base) return;
+
+    uintptr_t rva = static_cast<uintptr_t>(std::strtoull(rvaStr, nullptr, 16));
+    uintptr_t addr = base + rva;
+
+    std::vector<uint8_t> patchBytes;
+    if (!parseHexBytes(hexBytes, patchBytes)) return;
+
+    if (enable) {
+        if (!backup.applied) {
+            backup.addr = addr;
+            backup.origBytes.assign(reinterpret_cast<uint8_t*>(addr),
+                                    reinterpret_cast<uint8_t*>(addr) + patchBytes.size());
+            if (writeMemory(addr, patchBytes.data(), patchBytes.size())) {
+                backup.applied = true;
+                LOGI("PATCH ON %s (0x%llx)", rvaStr, static_cast<unsigned long long>(addr));
+            }
+        }
+    } else if (backup.applied && backup.addr == addr && !backup.origBytes.empty()) {
+        if (writeMemory(backup.addr, backup.origBytes.data(), backup.origBytes.size())) {
+            backup.applied = false;
+            LOGI("PATCH OFF %s (0x%llx)", rvaStr, static_cast<unsigned long long>(addr));
+        }
+    }
+#else
+    (void)backup;
+    (void)rvaStr;
+    (void)hexBytes;
+    (void)enable;
+#endif
+}
+
+bool apply_player_is_fly(void* instance, bool enable) {
+    uintptr_t addr = 0;
+    if (!is_valid_ptr(instance, addr)) return false;
+    auto* isFlyPtr = reinterpret_cast<uint8_t*>(addr + PLAYER_IS_FLY_OFFSET);
+    *isFlyPtr = enable ? 1 : 0;
+    return true;
+}
+
+bool apply_player_gm_speed(void* instance, float speed) {
+    uintptr_t addr = 0;
+    if (!is_valid_ptr(instance, addr)) return false;
+    auto* gmSpeedPtr = reinterpret_cast<float*>(addr + PLAYER_GM_SPEED_OFFSET);
+    *gmSpeedPtr = speed;
+    return true;
+}
+
+void* resolve_player_instance() {
+#if defined(__aarch64__)
+    if (orig_Player_get_Instance != nullptr) {
+        void* player = orig_Player_get_Instance();
+        uintptr_t addr = 0;
+        if (is_valid_ptr(player, addr)) {
+            g_lastPlayerInstance.store(addr, std::memory_order_release);
+            return player;
+        }
+    }
+    uintptr_t lastInst = g_lastPlayerInstance.load(std::memory_order_acquire);
+    if (lastInst >= 0x10000ULL) {
+        return reinterpret_cast<void*>(lastInst);
+    }
+#endif
+    return nullptr;
+}
+
+void sync_player_fields(void* instance) {
+    uintptr_t addr = 0;
+    if (!is_valid_ptr(instance, addr)) return;
+    g_lastPlayerInstance.store(addr, std::memory_order_release);
+    apply_player_is_fly(instance, g_playerIsFly.load(std::memory_order_acquire));
+    if (g_gmSpeedOverrideEnabled.load(std::memory_order_acquire)) {
+        apply_player_gm_speed(instance, g_playerGmSpeed.load(std::memory_order_acquire));
+    }
+}
+
+void* hook_Player_get_Instance() {
+    if (orig_Player_get_Instance != nullptr) {
+        void* player = orig_Player_get_Instance();
+        uintptr_t addr = 0;
+        if (is_valid_ptr(player, addr)) {
+            g_lastPlayerInstance.store(addr, std::memory_order_release);
+        }
+        return player;
+    }
+    return nullptr;
+}
+
+void hook_Player_Move(void* instance) {
+    sync_player_fields(instance);
+    if (orig_Player_Move != nullptr) {
+        orig_Player_Move(instance);
+    }
+}
+
+void hook_setWarp(void* instance, int areaID, int warpX, int warpZ) {
+    uintptr_t addr = 0;
+    if (is_valid_ptr(instance, addr)) {
+        g_lastWarpInstance.store(addr, std::memory_order_release);
+    }
+    if (orig_setWarp != nullptr) {
+        orig_setWarp(instance, areaID, warpX, warpZ);
+    }
+}
+
+bool call_set_warp(int32_t areaID, int32_t warpX, int32_t warpZ) {
+#if defined(__aarch64__)
+    if (orig_setWarp == nullptr) {
+        LOGI("setWarp skipped: orig_setWarp is null");
+        return false;
+    }
+    uintptr_t warpInst = g_lastWarpInstance.load(std::memory_order_acquire);
+    void* targetInst = (warpInst >= 0x10000ULL) ? reinterpret_cast<void*>(warpInst)
+                                               : resolve_player_instance();
+    if (targetInst == nullptr) {
+        LOGI("setWarp skipped: no valid instance");
+        return false;
+    }
+    orig_setWarp(targetInst, areaID, warpX, warpZ);
+    LOGI("setWarp called inst=0x%llx areaID=%d warpX=%d warpZ=%d",
+         static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(targetInst)),
+         areaID, warpX, warpZ);
+    return true;
+#else
+    (void)areaID;
+    (void)warpX;
+    (void)warpZ;
+    return false;
+#endif
+}
+
+void hook_MonsterToAttack(void* instance, int monsterID, int skillID) {
+    static thread_local bool inCall = false;
+    if (orig_MonsterToAttack == nullptr) return;
+    if (inCall) {
+        orig_MonsterToAttack(instance, monsterID, skillID);
+        return;
+    }
+    int repeatCount = g_monsterAttackRepeat.load(std::memory_order_acquire);
+    if (repeatCount < 1) repeatCount = 1;
+    if (repeatCount > 100) repeatCount = 100;
+
+    inCall = true;
+    for (int i = 0; i < repeatCount; ++i) {
+        orig_MonsterToAttack(instance, monsterID, skillID);
+    }
+    inCall = false;
+}
+
+void hook_SkillUse(void* instance, int16_t skillID, int8_t skillLv, int32_t targetUUID, int8_t targetKind) {
+    static thread_local bool inCall = false;
+    if (orig_SkillUse == nullptr) return;
+    if (inCall) {
+        orig_SkillUse(instance, skillID, skillLv, targetUUID, targetKind);
+        return;
+    }
+    int repeatCount = g_skillUseRepeat.load(std::memory_order_acquire);
+    if (repeatCount < 1) repeatCount = 1;
+    if (repeatCount > 5) repeatCount = 5;
+
+    inCall = true;
+    for (int i = 0; i < repeatCount; ++i) {
+        orig_SkillUse(instance, skillID, skillLv, targetUUID, targetKind);
+    }
+    inCall = false;
+}
+
 void syncWarpRequestFromMenu() {
     int currentWarp = g_menu.lastWarpId;
     int prevSeen = g_lastSeenWarpId.load(std::memory_order_acquire);
@@ -78,27 +357,50 @@ void syncWarpRequestFromMenu() {
     }
 }
 
-void processPendingWarpOnRenderThread() {
-    int warpId = g_pendingWarpId.exchange(-1, std::memory_order_acq_rel);
-    if (warpId == -1) return;
-
-    if (warpId == 0) {
-        LOGI("EXECUTE WARP: Wind Ark (Use Item Teleport First)");
-        // Panggil fungsi caller Wind Ark di sini setelah alamat/offset terkonfirmasi.
-    } else if (warpId == 1) {
-        LOGI("EXECUTE WARP: Wind Ark Boss (Use Item Teleport First)");
-        // Panggil fungsi caller Wind Ark Boss di sini setelah alamat/offset terkonfirmasi.
+void syncMenuStateToGame() {
+    if (g_menu.skillDelay != g_prevSkillDelay) {
+        g_prevSkillDelay = g_menu.skillDelay;
+        applyPatchSwitch(g_patchNoSkillDelay, kRvaNoSkillDelay, kHexRetZero, g_menu.skillDelay);
     }
-}
+    if (g_menu.itemDelay != g_prevItemDelay) {
+        g_prevItemDelay = g_menu.itemDelay;
+        applyPatchSwitch(g_patchItemDelay, kRvaItemDelay, kHexItemDelayRet, g_menu.itemDelay);
+        applyPatchSwitch(g_patchNoCastTime, kRvaNoCastTime, kHexRetZero, g_menu.itemDelay);
+    }
+    if (g_menu.noSkillMotion != g_prevNoSkillMotion) {
+        g_prevNoSkillMotion = g_menu.noSkillMotion;
+        applyPatchSwitch(g_patchNoSkillMotion, kRvaNoSkillMotion, kHexRetZero, g_menu.noSkillMotion);
+    }
+    if (g_menu.walkthrough != g_prevWalkthrough) {
+        g_prevWalkthrough = g_menu.walkthrough;
+        g_playerIsFly.store(g_menu.walkthrough, std::memory_order_release);
+        void* player = resolve_player_instance();
+        if (player != nullptr) apply_player_is_fly(player, g_menu.walkthrough);
+    }
+    if (g_menu.movementSpeed != g_prevMoveSpeed) {
+        g_prevMoveSpeed = g_menu.movementSpeed;
+        g_playerGmSpeed.store(g_menu.movementSpeed, std::memory_order_release);
+        g_gmSpeedOverrideEnabled.store(g_menu.movementSpeed > 1.0f, std::memory_order_release);
+        void* player = resolve_player_instance();
+        if (player != nullptr) apply_player_gm_speed(player, g_menu.movementSpeed);
+    }
+    if (g_menu.multiAttack != g_prevMultiAttack) {
+        g_prevMultiAttack = g_menu.multiAttack;
+        int v = g_menu.multiAttack < 1 ? 1 : (g_menu.multiAttack > 100 ? 100 : g_menu.multiAttack);
+        g_monsterAttackRepeat.store(v, std::memory_order_release);
+    }
+    if (g_menu.multiSkill != g_prevMultiSkill) {
+        g_prevMultiSkill = g_menu.multiSkill;
+        int v = g_menu.multiSkill < 1 ? 1 : (g_menu.multiSkill > 5 ? 5 : g_menu.multiSkill);
+        g_skillUseRepeat.store(v, std::memory_order_release);
+    }
 
-void hooked_setWalkthrough(void* instance, bool value) {
-    bool effective = g_menu.walkthrough ? true : value;
-    if (orig_setWalkthrough) orig_setWalkthrough(instance, effective);
-}
-
-void hooked_setMoveSpeed(void* instance, float value) {
-    float effective = (g_menu.movementSpeed > 0.0f) ? g_menu.movementSpeed : value;
-    if (orig_setMoveSpeed) orig_setMoveSpeed(instance, effective);
+    int warpId = g_pendingWarpId.exchange(-1, std::memory_order_acq_rel);
+    if (warpId == 0) {
+        call_set_warp(TARGET_WARP8_AREA_ID, TARGET_WARP8_X, TARGET_WARP8_Z);
+    } else if (warpId == 1) {
+        call_set_warp(TARGET_WARP9_AREA_ID, TARGET_WARP9_X, TARGET_WARP9_Z);
+    }
 }
 
 void ensureInit() {
@@ -113,8 +415,6 @@ void ensureInit() {
                                   const_cast<unsigned char*>(kUiFontTtf),
                                   static_cast<int>(kUiFontTtfLen), 0);
         LOGI("nvgCreateFontMem handle=%d len=%u", g_font, kUiFontTtfLen);
-    } else {
-        LOGI("Font stub/kosong, len=%u", kUiFontTtfLen);
     }
     initDefaultMenu(g_menu);
     g_inited = true;
@@ -133,7 +433,7 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
 
         if (w > 100 && h > 100) {
             ensureInit();
-            processPendingWarpOnRenderThread();
+            syncMenuStateToGame();
 
             if (g_vg) {
                 GLint prevViewport[4] = {0};
@@ -197,10 +497,8 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
                 renderMenu(g_vg, g_menu, static_cast<float>(w), static_cast<float>(h), g_font);
                 nvgEndFrame(g_vg);
 
-                // Restore state GLES3
                 glBindFramebuffer(GL_DRAW_FRAMEBUFFER, prevDrawFbo);
                 glBindFramebuffer(GL_READ_FRAMEBUFFER, prevReadFbo);
-
                 glBindVertexArray(prevVao);
                 glBindBuffer(GL_ARRAY_BUFFER, prevArrayBuf);
                 glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, prevElemBuf);
@@ -225,9 +523,7 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
 
                 glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
                 glScissor(prevScissor[0], prevScissor[1], prevScissor[2], prevScissor[3]);
-
-                glColorMask(prevColorMask[0], prevColorMask[1],
-                            prevColorMask[2], prevColorMask[3]);
+                glColorMask(prevColorMask[0], prevColorMask[1], prevColorMask[2], prevColorMask[3]);
 
                 if (blendOn) glEnable(GL_BLEND); else glDisable(GL_BLEND);
                 if (scissorOn) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
@@ -244,45 +540,54 @@ void* eglHookThread(void*) {
     while (!isLibraryLoaded("libEGL.so")) {
         usleep(200000);
     }
-
     void* eglHandle = dlopen("libEGL.so", RTLD_LAZY);
     void* sym = eglHandle ? dlsym(eglHandle, "eglSwapBuffers")
                           : reinterpret_cast<void*>(eglSwapBuffers);
-
     if (sym) {
         int ret = DobbyHook(sym,
                             reinterpret_cast<void*>(hooked_eglSwapBuffers),
                             reinterpret_cast<void**>(&orig_eglSwapBuffers));
         LOGI("DobbyHook eglSwapBuffers ret=%d orig=%p", ret, orig_eglSwapBuffers);
-    } else {
-        LOGI("Gagal menemukan simbol eglSwapBuffers");
     }
     return nullptr;
 }
 
 void* gameHookThread(void*) {
-    while (!isLibraryLoaded("libil2cpp.so")) {
-        usleep(300000);
+    while (!isLibraryLoaded(kTargetLibName)) {
+        sleep(1);
     }
-
-    uintptr_t base = getLibBase("libil2cpp.so");
+    uintptr_t base = getLibBase(kTargetLibName);
     LOGI("libil2cpp base=%p", reinterpret_cast<void*>(base));
 
-    // Pasang DobbyHook di sini setelah RVA/offset versi APK aktif terverifikasi:
-    // constexpr uintptr_t kRvaWalkthrough = 0x0;
-    // constexpr uintptr_t kRvaMoveSpeed   = 0x0;
-    // if (base && kRvaWalkthrough) {
-    //     DobbyHook(reinterpret_cast<void*>(base + kRvaWalkthrough),
-    //               reinterpret_cast<void*>(hooked_setWalkthrough),
-    //               reinterpret_cast<void**>(&orig_setWalkthrough));
-    // }
-    // if (base && kRvaMoveSpeed) {
-    //     DobbyHook(reinterpret_cast<void*>(base + kRvaMoveSpeed),
-    //               reinterpret_cast<void*>(hooked_setMoveSpeed),
-    //               reinterpret_cast<void**>(&orig_setMoveSpeed));
-    // }
+#if defined(__aarch64__)
+    if (base) {
+        int retGetInst = DobbyHook(reinterpret_cast<void*>(base + kRvaPlayerGetInstance),
+                                   reinterpret_cast<void*>(hook_Player_get_Instance),
+                                   reinterpret_cast<void**>(&orig_Player_get_Instance));
+        LOGI("DobbyHook Player_get_Instance ret=%d", retGetInst);
 
-    g_gameHooksInstalled.store(true, std::memory_order_release);
+        int retMove = DobbyHook(reinterpret_cast<void*>(base + kRvaPlayerMove),
+                                reinterpret_cast<void*>(hook_Player_Move),
+                                reinterpret_cast<void**>(&orig_Player_Move));
+        LOGI("DobbyHook Player_Move ret=%d", retMove);
+
+        int retWarp = DobbyHook(reinterpret_cast<void*>(base + kRvaSetWarp),
+                                reinterpret_cast<void*>(hook_setWarp),
+                                reinterpret_cast<void**>(&orig_setWarp));
+        LOGI("DobbyHook setWarp ret=%d", retWarp);
+
+        int retAtk = DobbyHook(reinterpret_cast<void*>(base + kRvaMonsterToAttack),
+                               reinterpret_cast<void*>(hook_MonsterToAttack),
+                               reinterpret_cast<void**>(&orig_MonsterToAttack));
+        LOGI("DobbyHook MonsterToAttack ret=%d", retAtk);
+
+        int retSkl = DobbyHook(reinterpret_cast<void*>(base + kRvaSkillUse),
+                               reinterpret_cast<void*>(hook_SkillUse),
+                               reinterpret_cast<void**>(&orig_SkillUse));
+        LOGI("DobbyHook SkillUse ret=%d", retSkl);
+    }
+#endif
+    LOGI("Game hooks done");
     return nullptr;
 }
 } // namespace
