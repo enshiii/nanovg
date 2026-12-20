@@ -35,16 +35,18 @@ constexpr int32_t TARGET_WARP9_X       = 5000;
 constexpr int32_t TARGET_WARP9_Z       = 5000;
 
 // RVA libil2cpp.so (arm64-v8a)
-constexpr uintptr_t kRvaPlayerGetInstance = 0x21B6B58;
-constexpr uintptr_t kRvaPlayerMove        = 0x21CD930;
-constexpr uintptr_t kRvaSetWarp           = 0x28D42C4;
-constexpr uintptr_t kRvaMonsterToAttack   = 0x208CB84;
-constexpr uintptr_t kRvaSkillUse          = 0x208CBFC;
+constexpr uintptr_t kRvaPlayerGetInstance         = 0x21B6B58;
+constexpr uintptr_t kRvaPlayerMove                = 0x21CD930;
+constexpr uintptr_t kRvaSetWarp                   = 0x28D42C4;
+constexpr uintptr_t kRvaMonsterToAttack           = 0x208CB84;
+constexpr uintptr_t kRvaSkillUse                  = 0x208CBFC;
 
-constexpr uintptr_t kRvaSetItemDelay      = 0x21AC938; // public void setItemDelay(int type)
-constexpr uintptr_t kRvaGetDelayTime      = 0x2323EF8; // public float getDelayTime()
-constexpr uintptr_t kRvaGetSkillMotion    = 0x24B5150; // public int getSkillMotion(int skillID)
-constexpr uintptr_t kRvaGetCastTime       = 0x249394C; // dari Main (1).cpp; cek dump.cs bila berubah
+constexpr uintptr_t kRvaSetItemDelay              = 0x21AC938; // Player$$setItemDelay
+constexpr uintptr_t kRvaGetDelayTime              = 0x24950F4; // SkillManager$$getDelayTime
+constexpr uintptr_t kRvaCalcDelayTime             = 0x2496068; // SkillManager$$CalcDelayTime
+constexpr uintptr_t kRvaCommonCalcSkillDelayTime  = 0x24961C0; // SkillManager$$CommonCalculateSkillDelayTime
+constexpr uintptr_t kRvaGetSkillMotion            = 0x24B5150; // SkillManager$$getSkillMotion
+constexpr uintptr_t kRvaGetCastTime               = 0x249394C; // SkillManager$$getCastTime
 
 NVGcontext* g_vg = nullptr;
 int g_font = -1;
@@ -80,6 +82,8 @@ void (*orig_SkillUse)(void* instance, int16_t skillID, int8_t skillLv, int32_t t
 
 void (*orig_setItemDelay)(void* instance, int type) = nullptr;
 float (*orig_getDelayTime)(void* instance) = nullptr;
+float (*orig_CalcDelayTime)(void* instance) = nullptr;
+float (*orig_CommonCalcSkillDelayTime)(void* instance) = nullptr;
 int (*orig_getSkillMotion)(void* instance, int skillID) = nullptr;
 int (*orig_getCastTime)(void* instance, void* skill, int useSspd) = nullptr;
 
@@ -288,14 +292,38 @@ void hook_setItemDelay(void* instance, int type) {
 float hook_getDelayTime(void* instance) {
     static int hitLogs = 0;
     if (g_menu.skillDelay) {
-        if (hitLogs < 5) {
-            LOGI("HIT getDelayTime inst=%p -> 0.0f", instance);
+        if (hitLogs < 8) {
+            LOGI("HIT SkillManager.getDelayTime inst=%p -> 0.0f", instance);
             ++hitLogs;
         }
         return 0.0f;
     }
     if (orig_getDelayTime != nullptr) {
         return orig_getDelayTime(instance);
+    }
+    return 0.0f;
+}
+
+float hook_CalcDelayTime(void* instance) {
+    static int hitLogs = 0;
+    if (g_menu.skillDelay && hitLogs < 5) {
+        LOGI("HIT SkillManager.CalcDelayTime inst=%p", instance);
+        ++hitLogs;
+    }
+    if (orig_CalcDelayTime != nullptr) {
+        return orig_CalcDelayTime(instance);
+    }
+    return 0.0f;
+}
+
+float hook_CommonCalcSkillDelayTime(void* instance) {
+    static int hitLogs = 0;
+    if (g_menu.skillDelay && hitLogs < 5) {
+        LOGI("HIT SkillManager.CommonCalculateSkillDelayTime inst=%p", instance);
+        ++hitLogs;
+    }
+    if (orig_CommonCalcSkillDelayTime != nullptr) {
+        return orig_CommonCalcSkillDelayTime(instance);
     }
     return 0.0f;
 }
@@ -558,7 +586,17 @@ void* gameHookThread(void*) {
         int retDelayTime = DobbyHook(reinterpret_cast<void*>(base + kRvaGetDelayTime),
                                      reinterpret_cast<void*>(hook_getDelayTime),
                                      reinterpret_cast<void**>(&orig_getDelayTime));
-        LOGI("DobbyHook getDelayTime ret=%d", retDelayTime);
+        LOGI("DobbyHook SkillManager.getDelayTime ret=%d", retDelayTime);
+
+        int retCalcDelay = DobbyHook(reinterpret_cast<void*>(base + kRvaCalcDelayTime),
+                                     reinterpret_cast<void*>(hook_CalcDelayTime),
+                                     reinterpret_cast<void**>(&orig_CalcDelayTime));
+        LOGI("DobbyHook CalcDelayTime ret=%d", retCalcDelay);
+
+        int retCommonDelay = DobbyHook(reinterpret_cast<void*>(base + kRvaCommonCalcSkillDelayTime),
+                                       reinterpret_cast<void*>(hook_CommonCalcSkillDelayTime),
+                                       reinterpret_cast<void**>(&orig_CommonCalcSkillDelayTime));
+        LOGI("DobbyHook CommonCalculateSkillDelayTime ret=%d", retCommonDelay);
 
         int retSkillMotion = DobbyHook(reinterpret_cast<void*>(base + kRvaGetSkillMotion),
                                        reinterpret_cast<void*>(hook_getSkillMotion),
