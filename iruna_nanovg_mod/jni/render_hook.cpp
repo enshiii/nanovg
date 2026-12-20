@@ -78,8 +78,12 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
                 GLint prevActiveTex = 0;
                 GLint prevTex2D = 0;
                 GLint prevUnpackAlign = 4;
+                GLint prevDrawFbo = 0;
+                GLint prevReadFbo = 0;
                 GLint prevBlendSrcRgb = 0, prevBlendDstRgb = 0;
                 GLint prevBlendSrcAlpha = 0, prevBlendDstAlpha = 0;
+                GLint prevBlendEqRgb = 0, prevBlendEqAlpha = 0;
+                GLboolean prevColorMask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
 
                 glGetIntegerv(GL_VIEWPORT, prevViewport);
                 glGetIntegerv(GL_SCISSOR_BOX, prevScissor);
@@ -90,10 +94,15 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
                 glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActiveTex);
                 glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex2D);
                 glGetIntegerv(GL_UNPACK_ALIGNMENT, &prevUnpackAlign);
+                glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFbo);
+                glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevReadFbo);
                 glGetIntegerv(GL_BLEND_SRC_RGB, &prevBlendSrcRgb);
                 glGetIntegerv(GL_BLEND_DST_RGB, &prevBlendDstRgb);
                 glGetIntegerv(GL_BLEND_SRC_ALPHA, &prevBlendSrcAlpha);
                 glGetIntegerv(GL_BLEND_DST_ALPHA, &prevBlendDstAlpha);
+                glGetIntegerv(GL_BLEND_EQUATION_RGB, &prevBlendEqRgb);
+                glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &prevBlendEqAlpha);
+                glGetBooleanv(GL_COLOR_WRITEMASK, prevColorMask);
 
                 GLboolean blendOn = glIsEnabled(GL_BLEND);
                 GLboolean scissorOn = glIsEnabled(GL_SCISSOR_TEST);
@@ -105,11 +114,16 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
                 glDisable(GL_CULL_FACE);
                 glDisable(GL_SCISSOR_TEST);
                 glEnable(GL_BLEND);
+                glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
                 glViewport(0, 0, w, h);
 
                 nvgBeginFrame(g_vg, static_cast<float>(w), static_cast<float>(h), 1.0f);
                 renderMenu(g_vg, g_menu, static_cast<float>(w), static_cast<float>(h), g_font);
                 nvgEndFrame(g_vg);
+
+                // Restore state GLES3
+                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, prevDrawFbo);
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, prevReadFbo);
 
                 glBindVertexArray(prevVao);
                 glBindBuffer(GL_ARRAY_BUFFER, prevArrayBuf);
@@ -122,9 +136,13 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
 
                 glBlendFuncSeparate(prevBlendSrcRgb, prevBlendDstRgb,
                                       prevBlendSrcAlpha, prevBlendDstAlpha);
+                glBlendEquationSeparate(prevBlendEqRgb, prevBlendEqAlpha);
 
                 glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
                 glScissor(prevScissor[0], prevScissor[1], prevScissor[2], prevScissor[3]);
+
+                glColorMask(prevColorMask[0], prevColorMask[1],
+                            prevColorMask[2], prevColorMask[3]);
 
                 if (blendOn) glEnable(GL_BLEND); else glDisable(GL_BLEND);
                 if (scissorOn) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
@@ -160,6 +178,7 @@ void* hookThread(void*) {
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_example_mod_TouchBridge_nativeOnTouch(JNIEnv*, jclass, jint action, jfloat x, jfloat y) {
+    LOGI("touch action=%d x=%.1f y=%.1f", action, x, y);
     onTouchEvent(g_menu, action, x, y);
 }
 
