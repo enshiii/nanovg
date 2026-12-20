@@ -49,6 +49,24 @@ void popKeyChar(MenuState& state) {
     }
 }
 
+void getLoginButtons(const PanelLayout& p, float& boxX, float& boxY, float& boxW,
+                     float& btnY, float& btnH, float& delX, float& delW,
+                     float& loginX, float& loginW) {
+    boxX = p.contentX;
+    boxY = p.y + p.titleH + 18.0f;
+    boxW = p.contentW;
+    float fieldY = boxY + 56.0f;
+    float fieldH = 44.0f;
+    btnY = fieldY + fieldH + 14.0f;
+    btnH = 46.0f;
+    float gap = 10.0f;
+
+    delW = (boxW - gap) * 0.32f;
+    loginW = boxW - gap - delW;
+    delX = boxX;
+    loginX = boxX + delW + gap;
+}
+
 void getSliderTrack(const PanelLayout& p, float rowY, float& tx, float& ty, float& tw, float& th) {
     tw = p.contentW * 0.42f;
     th = 10.0f * (p.rowH / 46.0f);
@@ -145,9 +163,8 @@ void drawSliderRow(NVGcontext* vg, const PanelLayout& p, int rowIdx, const char*
 }
 
 void drawLoginView(NVGcontext* vg, const PanelLayout& p, const MenuState& state, int font) {
-    float boxX = p.contentX;
-    float boxY = p.y + p.titleH + 18.0f;
-    float boxW = p.contentW;
+    float boxX, boxY, boxW, btnY, btnH, delX, delW, loginX, loginW;
+    getLoginButtons(p, boxX, boxY, boxW, btnY, btnH, delX, delW, loginX, loginW);
 
     drawText(vg, font, boxX, boxY + 12.0f, 18.0f,
              nvgRGBA(238, 244, 255, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "LOGIN REQUIRED");
@@ -174,44 +191,21 @@ void drawLoginView(NVGcontext* vg, const PanelLayout& p, const MenuState& state,
              nvgRGBA(235, 242, 255, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE,
              state.keyLen > 0 ? masked : "Enter access key...");
 
-    float btnY = fieldY + fieldH + 14.0f;
-    float btnH = 44.0f;
-    float gap = 10.0f;
-    float w1 = (boxW - gap * 2.0f) * 0.34f;
-    float w2 = (boxW - gap * 2.0f) * 0.24f;
-    float w3 = boxW - gap * 2.0f - w1 - w2;
+    // DEL
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, delX, btnY, delW, btnH, 6.0f);
+    nvgFillColor(vg, nvgRGBA(120, 56, 56, 255));
+    nvgFill(vg);
+    drawText(vg, font, delX + delW * 0.5f, btnY + btnH * 0.5f + 1.0f, 14.0f,
+             nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, "DEL");
 
-    const char* labels[3] = {"FILL KEY", "DEL", "LOGIN"};
-    float xs[3] = {boxX, boxX + w1 + gap, boxX + w1 + gap + w2 + gap};
-    float ws[3] = {w1, w2, w3};
-    NVGcolor cols[3] = {
-        nvgRGBA(52, 64, 84, 255),
-        nvgRGBA(120, 56, 56, 255),
-        nvgRGBA(24, 158, 92, 255),
-    };
-
-    for (int i = 0; i < 3; ++i) {
-        nvgBeginPath(vg);
-        nvgRoundedRect(vg, xs[i], btnY, ws[i], btnH, 6.0f);
-        nvgFillColor(vg, cols[i]);
-        nvgFill(vg);
-        drawText(vg, font, xs[i] + ws[i] * 0.5f, btnY + btnH * 0.5f + 1.0f, 14.0f,
-                 nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, labels[i]);
-    }
-
-    float qY = btnY + btnH + 12.0f;
-    float qH = 38.0f;
-    const char* quick[4] = {"White", "Cat", "Enshii", "CLR"};
-    float qw = (boxW - gap * 3.0f) / 4.0f;
-    for (int i = 0; i < 4; ++i) {
-        float qx = boxX + i * (qw + gap);
-        nvgBeginPath(vg);
-        nvgRoundedRect(vg, qx, qY, qw, qH, 6.0f);
-        nvgFillColor(vg, nvgRGBA(40, 48, 64, 255));
-        nvgFill(vg);
-        drawText(vg, font, qx + qw * 0.5f, qY + qH * 0.5f + 1.0f, 13.0f,
-                 nvgRGBA(220, 230, 246, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, quick[i]);
-    }
+    // LOGIN
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, loginX, btnY, loginW, btnH, 6.0f);
+    nvgFillColor(vg, nvgRGBA(24, 158, 92, 255));
+    nvgFill(vg);
+    drawText(vg, font, loginX + loginW * 0.5f, btnY + btnH * 0.5f + 1.0f, 14.0f,
+             nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, "LOGIN");
 }
 } // namespace
 
@@ -222,7 +216,7 @@ void initDefaultMenu(MenuState& state) {
 
     state.loggedIn = false;
     setKeyInput(state, "");
-    std::snprintf(state.authStatus, sizeof(state.authStatus), "Tap FILL KEY lalu LOGIN");
+    std::snprintf(state.authStatus, sizeof(state.authStatus), "Masukkan key untuk masuk");
     state.authError = false;
 
     state.skillDelay = false;
@@ -283,29 +277,14 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
         if (state.minimized) return;
 
         if (!state.loggedIn) {
-            float boxX = p.contentX;
-            float boxY = p.y + p.titleH + 18.0f;
-            float boxW = p.contentW;
-            float fieldY = boxY + 56.0f;
-            float fieldH = 44.0f;
-            float btnY = fieldY + fieldH + 14.0f;
-            float btnH = 44.0f;
-            float gap = 10.0f;
-            float w1 = (boxW - gap * 2.0f) * 0.34f;
-            float w2 = (boxW - gap * 2.0f) * 0.24f;
-            float w3 = boxW - gap * 2.0f - w1 - w2;
+            float boxX, boxY, boxW, btnY, btnH, delX, delW, loginX, loginW;
+            getLoginButtons(p, boxX, boxY, boxW, btnY, btnH, delX, delW, loginX, loginW);
 
-            if (hitRect(x, y, boxX, btnY, w1, btnH)) {
-                setKeyInput(state, kExpectedLoginKey);
-                state.authError = false;
-                std::snprintf(state.authStatus, sizeof(state.authStatus), "Key terisi, tap LOGIN");
-                return;
-            }
-            if (hitRect(x, y, boxX + w1 + gap, btnY, w2, btnH)) {
+            if (hitRect(x, y, delX, btnY, delW, btnH)) {
                 popKeyChar(state);
                 return;
             }
-            if (hitRect(x, y, boxX + w1 + gap + w2 + gap, btnY, w3, btnH)) {
+            if (hitRect(x, y, loginX, btnY, loginW, btnH)) {
                 if (std::strcmp(state.keyInput, kExpectedLoginKey) == 0) {
                     state.loggedIn = true;
                     state.authError = false;
@@ -315,28 +294,6 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
                     state.authError = true;
                     std::snprintf(state.authStatus, sizeof(state.authStatus), "Key salah! Coba lagi");
                 }
-                return;
-            }
-
-            float qY = btnY + btnH + 12.0f;
-            float qH = 38.0f;
-            float qw = (boxW - gap * 3.0f) / 4.0f;
-            if (hitRect(x, y, boxX, qY, qw, qH)) {
-                setKeyInput(state, "White");
-                return;
-            }
-            if (hitRect(x, y, boxX + qw + gap, qY, qw, qH)) {
-                setKeyInput(state, "Cat");
-                return;
-            }
-            if (hitRect(x, y, boxX + (qw + gap) * 2.0f, qY, qw, qH)) {
-                setKeyInput(state, "Enshii");
-                return;
-            }
-            if (hitRect(x, y, boxX + (qw + gap) * 3.0f, qY, qw, qH)) {
-                setKeyInput(state, "");
-                state.authError = false;
-                std::snprintf(state.authStatus, sizeof(state.authStatus), "Cleared");
                 return;
             }
             return;
