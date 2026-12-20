@@ -286,7 +286,12 @@ void hook_setItemDelay(void* instance, int type) {
 }
 
 float hook_getDelayTime(void* instance) {
+    static int hitLogs = 0;
     if (g_menu.skillDelay) {
+        if (hitLogs < 5) {
+            LOGI("HIT getDelayTime inst=%p -> 0.0f", instance);
+            ++hitLogs;
+        }
         return 0.0f;
     }
     if (orig_getDelayTime != nullptr) {
@@ -306,7 +311,12 @@ int hook_getSkillMotion(void* instance, int skillID) {
 }
 
 int hook_getCastTime(void* instance, void* skill, int useSspd) {
+    static int hitLogs = 0;
     if (g_menu.noCastTime) {
+        if (hitLogs < 5) {
+            LOGI("HIT getCastTime inst=%p skill=%p sspd=%d -> 0", instance, skill, useSspd);
+            ++hitLogs;
+        }
         return 0;
     }
     if (orig_getCastTime != nullptr) {
@@ -559,32 +569,7 @@ void* gameHookThread(void*) {
                                     reinterpret_cast<void*>(hook_getCastTime),
                                     reinterpret_cast<void**>(&orig_getCastTime));
         LOGI("DobbyHook getCastTime ret=%d", retCastTime);
-
-    float hook_getDelayTime(void* instance) {
-    static int hitLogs = 0;
-    if (g_menu.skillDelay) {
-        if (hitLogs < 5) {
-            LOGI("HIT getDelayTime inst=%p -> 0.0f", instance);
-            ++hitLogs;
-        }
-        return 0.0f;
     }
-    return orig_getDelayTime ? orig_getDelayTime(instance) : 0.0f;
-}
-
-int hook_getCastTime(void* instance, void* skill, int useSspd) {
-    static int hitLogs = 0;
-    if (g_menu.noCastTime) {
-        if (hitLogs < 5) {
-            LOGI("HIT getCastTime inst=%p skill=%p sspd=%d -> 0", instance, skill, useSspd);
-            ++hitLogs;
-        }
-        return 0;
-    }
-    return orig_getCastTime ? orig_getCastTime(instance, skill, useSspd) : 0;
-}
-
-
 #endif
     LOGI("Game hooks done");
     return nullptr;
