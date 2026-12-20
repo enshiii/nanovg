@@ -4,30 +4,29 @@ struct MenuState {
     bool visible = true;
     int activeTab = 0; // 0: Main, 1: Warp, 2: Misc, 3: Info
 
-    // Tab 0: Main
+    // 1. Main
     bool skillDelay = false;
     bool itemDelay = false;
     bool walkthrough = false;
     bool noSkillMotion = false;
-    float movementSpeed = 1.0f; // 0.5f .. 3.0f
+    float movementSpeed = 1.0f; // 0.0f - 10.0f
 
-    // Tab 1: Warp (button/caller)
-    int lastWarpCallerId = 0; // 0: none, 1: Wind Ark, 2: Wind Ark Boss
-    unsigned int warpTriggerSeq = 0;
+    // 2. Warp (status klik terakhir untuk memudahkan hook/log)
+    int lastWarpId = -1; // 0: Wind Ark, 1: Wind Ark Boss
 
-    // Tab 2: Misc (sliders)
-    float multiAttack = 1.0f; // 1.0f .. 10.0f
-    float multiSkill = 1.0f;  // 1.0f .. 10.0f
+    // 3. Misc
+    int multiAttack = 1; // 1 - 100
+    int multiSkill = 1;  // 1 - 10
 
-    // Tab 3: Info (transparansi & ukuran tab/menu)
-    float uiOpacity = 0.92f; // 0.35f .. 1.0f
-    float uiScale = 1.0f;   // 0.75f .. 1.5f
+    // 4. Info
+    float uiScale = 1.0f;    // Ukuran tab & panel menu (0.75 - 1.50)
+    float panelAlpha = 0.92f; // Transparansi panel (0.35 - 1.00)
 
     // Posisi panel utama
     float panelX = 110.0f;
-    float panelY = 110.0f;
+    float panelY = 100.0f;
     float panelW = 580.0f;
-    float panelH = 400.0f;
+    float panelH = 385.0f;
 
     // Posisi tombol floating HIDE/MENU (bisa di-drag)
     float btnX = 40.0f;
@@ -47,8 +46,8 @@ struct MenuState {
     float panelOffsetX = 0.0f;
     float panelOffsetY = 0.0f;
 
-    // Status drag slider aktif (-1: none, 0: moveSpeed, 1: multiAttack, 2: multiSkill, 3: opacity, 4: scale)
-    int activeSlider = -1;
+    // Status drag slider aktif
+    int activeSlider = -1; // 0: moveSpeed, 1: multiAttack, 2: multiSkill, 3: alpha, 4: scale
 
     // Cache ukuran layar terakhir untuk clamp & hit-test
     float screenW = 1280.0f;
