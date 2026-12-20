@@ -1,177 +1,313 @@
 #include "menu.h"
 #include "nanovg.h"
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 namespace {
-void fillRoundRect(NVGcontext* vg, float x, float y, float w, float h, float r, NVGcolor c) {
-    nvgBeginPath(vg);
-    nvgRoundedRect(vg, x, y, w, h, r);
-    nvgFillColor(vg, c);
-    nvgFill(vg);
+constexpr float kDragThreshold = 12.0f;
+
+struct PanelRect {
+    float x, y, w, h;
+    float headerH;
+    float tabY, tabH, tabGap, tabW;
+};
+
+PanelRect computePanelRect(const MenuState& s) {
+    float scale = std::clamp(s.uiScale, 0.7f, 1.6f);
+    PanelRect r{};
+    r.w = s.panelW * scale;
+    r.h = s.panelH * scale;
+    r.x = std::clamp(s.panelX, 8.0f, std::max(8.0f, s.screenW - r.w - 8.0f));
+    r.y = std::clamp(s.panelY, 8.0f, std::max(8.0f, s.screenH - r.h - 8.0f));
+    r.headerH = 44.0f * scale;
+    r.tabY = r.y + r.headerH + 10.0f * scale;
+    r.tabH = 36.0f * scale;
+    r.tabGap = 10.0f * scale;
+    r.tabW = (r.w - 32.0f * scale - r.tabGap * 2.0f) / 3.0f;
+    return r;
 }
 
 bool hitRect(float px, float py, float x, float y, float w, float h) {
     return px >= x && px <= (x + w) && py >= y && py <= (y + h);
 }
+
+void clampButton(MenuState& s) {
+    s.btnX = std::clamp(s.btnX, 8.0f, std::max(8.0f, s.screenW - s.btnW - 8.0f));
+    s.btnY = std::clamp(s.btnY, 8.0f, std::max(8.0f, s.screenH - s.btnH - 8.0f));
+}
 } // namespace
 
 void initDefaultMenu(MenuState& state) {
-    state.features = {
-        {"No Cast Time", false},
-        {"No Skill Delay", false},
-        {"Walk Through Wall", false},
-    };
-    state.warps = {
-        {"Sofya City", -12.5f, 0.0f, 84.2f},
-        {"El Scaro", 210.0f, 4.0f, -55.8f},
-        {"Dunkel", -98.3f, -2.0f, 140.1f},
-    };
+    state.visible = true;
+    state.activeTab = 0;
+    state.noCastTime = false;
+    state.noSkillDelay = false;
+    state.walkThroughWall = false;
+    state.uiScale = 1.0f; // Ubah ke 0.85f (lebih kecil) atau 1.2f (lebih besar)
+    state.panelW = 540.0f;
+    state.panelH = 340.0f;
+    state.panelX = 110.0f;
+    state.panelY = 120.0f;
+    state.btnW = 110.0f;
+    state.btnH = 46.0f;
+    state.btnX = 40.0f;
+    state.btnY = 40.0f;
+    state.draggingBtn = false;
+    state.btnMoved = false;
+    state.draggingPanel = false;
 }
 
-void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, int fontId) {
-    // Tombol floating kecil untuk buka/tutup menu
-    fillRoundRect(vg, 20.0f, 20.0f, 92.0f, 38.0f, 8.0f, nvgRGBA(30, 36, 48, 235));
-    if (fontId != -1) {
-        nvgFontFaceId(vg, fontId);
-        nvgFontSize(vg, 14.0f);
+void onTouchEvent(MenuState& state, int action, float x, float y) {
+    clampButton(state);
+    PanelRect p = computePanelRect(state);
+
+    if (action == 0) { // DOWN
+        state.draggingBtn = false;
+        state.btnMoved = false;
+        state.draggingPanel = false;
+
+        if (hitRect(x, y, state.btnX, state.btnY, state.btnW, state.btnH)) {
+            state.draggingBtn = true;
+            state.btnDownX = x;
+            state.btnDownY = y;
+            state.btnOffsetX = x - state.btnX;
+            state.btnOffsetY = y - state.btnY;
+            return;
+        }
+
+        if (state.visible) {
+            // Drag header panel
+            if (hitRect(x, y, p.x, p.y, p.w, p.headerH)) {
+                state.draggingPanel = true;
+                state.panelOffsetX = x - p.x;
+                state.panelOffsetY = y - p.y;
+                return;
+            }
+
+            // Tab buttons
+            for (int i = 0; i < 3; ++i) {
+                float tx = p.x + 16.0f * state.uiScale + i * (p.tabW + p.tabGap);
+                if (hitRect(x, y, tx, p.tabY, p.tabW, p.tabH)) {
+                    state.activeTab = i;
+                    return;
+                }
+            }
+
+            // Row controls sesuai tab aktif
+            float scale = std::clamp(state.uiScale, 0.7f, 1.6f);
+            float rowX = p.x + 16.0f * scale;
+            float rowW = p.w - 32.0f * scale;
+            float rowH = 54.0f * scale;
+            float startY = p.tabY + p.tabH + 16.0f * scale;
+
+            if (state.activeTab == 0) {
+                if (hitRect(x, y, rowX, startY + 0 * (rowH + 10.0f * scale), rowW, rowH)) {
+                    state.noCastTime = !state.noCastTime;
+                } else if (hitRect(x, y, rowX, startY + 1 * (rowH + 10.0f * scale), rowW, rowH)) {
+                    state.noSkillDelay = !state.noSkillDelay;
+                } else if (hitRect(x, y, rowX, startY + 2 * (rowH + 10.0f * scale), rowW, rowH)) {
+                    state.walkThroughWall = !state.walkThroughWall;
+                }
+            } else if (state.activeTab == 2) {
+                // Kontrol skala ukuran menu di tab Info: [-] dan [+]
+                float btnSize = 44.0f * scale;
+                float minusX = rowX + rowW - btnSize * 2.0f - 12.0f * scale;
+                float plusX = rowX + rowW - btnSize;
+                if (hitRect(x, y, minusX, startY, btnSize, btnSize)) {
+                    state.uiScale = std::max(0.75f, state.uiScale - 0.1f);
+                } else if (hitRect(x, y, plusX, startY, btnSize, btnSize)) {
+                    state.uiScale = std::min(1.5f, state.uiScale + 0.1f);
+                }
+            }
+        }
+    } else if (action == 1) { // MOVE
+        if (state.draggingBtn) {
+            float dist = std::hypot(x - state.btnDownX, y - state.btnDownY);
+            if (dist >= kDragThreshold) {
+                state.btnMoved = true;
+            }
+            if (state.btnMoved) {
+                state.btnX = x - state.btnOffsetX;
+                state.btnY = y - state.btnOffsetY;
+                clampButton(state);
+            }
+        } else if (state.draggingPanel) {
+            state.panelX = x - state.panelOffsetX;
+            state.panelY = y - state.panelOffsetY;
+            PanelRect np = computePanelRect(state);
+            state.panelX = np.x;
+            state.panelY = np.y;
+        }
+    } else { // UP / CANCEL
+        if (state.draggingBtn && !state.btnMoved) {
+            state.visible = !state.visible;
+        }
+        state.draggingBtn = false;
+        state.btnMoved = false;
+        state.draggingPanel = false;
+    }
+}
+
+void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, int font) {
+    state.screenW = screenW;
+    state.screenH = screenH;
+    clampButton(state);
+
+    float scale = std::clamp(state.uiScale, 0.7f, 1.6f);
+
+    // Tombol floating HIDE / MENU (bisa di-drag)
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, state.btnX, state.btnY, state.btnW, state.btnH, 8.0f);
+    nvgFillColor(vg, state.draggingBtn ? nvgRGBA(59, 130, 246, 235) : nvgRGBA(24, 29, 38, 225));
+    nvgFill(vg);
+
+    if (font >= 0) {
+        nvgFontFaceId(vg, font);
+        nvgFontSize(vg, 18.0f);
         nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
-        nvgFillColor(vg, nvgRGBA(240, 246, 255, 255));
-        nvgText(vg, 66.0f, 39.0f, state.open ? "HIDE" : "MENU", nullptr);
+        nvgFillColor(vg, nvgRGBA(235, 240, 248, 255));
+        nvgText(vg, state.btnX + state.btnW * 0.5f, state.btnY + state.btnH * 0.5f,
+                state.visible ? "HIDE" : "MENU", nullptr);
     }
 
-    if (!state.open) return;
+    if (!state.visible) return;
 
-    // Panel utama gelap
-    fillRoundRect(vg, state.x, state.y, state.w, state.h, 12.0f, nvgRGBA(16, 20, 28, 242));
+    PanelRect p = computePanelRect(state);
 
-    // Header (area drag)
-    fillRoundRect(vg, state.x, state.y, state.w, 42.0f, 12.0f, nvgRGBA(28, 35, 49, 255));
+    // Panel utama
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, p.x, p.y, p.w, p.h, 12.0f * scale);
+    nvgFillColor(vg, nvgRGBA(16, 20, 28, 235));
+    nvgFill(vg);
 
-    if (fontId != -1) {
-        nvgFontFaceId(vg, fontId);
+    // Header
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, p.x, p.y, p.w, p.headerH, 12.0f * scale);
+    nvgFillColor(vg, nvgRGBA(28, 35, 48, 245));
+    nvgFill(vg);
+
+    if (font >= 0) {
+        nvgFontFaceId(vg, font);
+        nvgFontSize(vg, 19.0f * scale);
         nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
-        nvgFontSize(vg, 16.0f);
-        nvgFillColor(vg, nvgRGBA(245, 248, 255, 255));
-        nvgText(vg, state.x + 16.0f, state.y + 21.0f, "IRUNA NANOVG MOD", nullptr);
+        nvgFillColor(vg, nvgRGBA(235, 240, 248, 255));
+        nvgText(vg, p.x + 16.0f * scale, p.y + p.headerH * 0.5f, "IRUNA NANOVG MOD", nullptr);
     }
 
-    // Tab bar
+    // Tabs
     const char* tabs[3] = {"Main", "Warp", "Info"};
-    float tabW = (state.w - 24.0f) / 3.0f;
-    float tabY = state.y + 50.0f;
     for (int i = 0; i < 3; ++i) {
-        float tx = state.x + 12.0f + i * tabW;
+        float tx = p.x + 16.0f * scale + i * (p.tabW + p.tabGap);
         bool active = (state.activeTab == i);
-        fillRoundRect(vg, tx, tabY, tabW - 6.0f, 30.0f, 6.0f,
-                      active ? nvgRGBA(64, 130, 255, 255) : nvgRGBA(36, 44, 58, 255));
-        if (fontId != -1) {
-            nvgFontSize(vg, 13.0f);
+
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, tx, p.tabY, p.tabW, p.tabH, 7.0f * scale);
+        nvgFillColor(vg, active ? nvgRGBA(59, 130, 246, 255) : nvgRGBA(38, 45, 58, 235));
+        nvgFill(vg);
+
+        if (font >= 0) {
+            nvgFontSize(vg, 17.0f * scale);
             nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
-            nvgFillColor(vg, nvgRGBA(255, 255, 255, 255));
-            nvgText(vg, tx + (tabW - 6.0f) * 0.5f, tabY + 15.0f, tabs[i], nullptr);
+            nvgFillColor(vg, nvgRGBA(240, 245, 252, 255));
+            nvgText(vg, tx + p.tabW * 0.5f, p.tabY + p.tabH * 0.5f, tabs[i], nullptr);
         }
     }
 
-    float contentY = state.y + 92.0f;
-    nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+    float rowX = p.x + 16.0f * scale;
+    float rowW = p.w - 32.0f * scale;
+    float rowH = 54.0f * scale;
+    float startY = p.tabY + p.tabH + 16.0f * scale;
 
     if (state.activeTab == 0) {
-        for (size_t i = 0; i < state.features.size(); ++i) {
-            float rowY = contentY + i * 48.0f;
-            fillRoundRect(vg, state.x + 12.0f, rowY, state.w - 24.0f, 40.0f, 8.0f,
-                          nvgRGBA(25, 31, 42, 255));
-            if (fontId != -1) {
-                nvgFontSize(vg, 14.0f);
-                nvgFillColor(vg, nvgRGBA(225, 232, 244, 255));
-                nvgText(vg, state.x + 22.0f, rowY + 20.0f, state.features[i].name.c_str(), nullptr);
-            }
-            bool on = state.features[i].enabled;
-            fillRoundRect(vg, state.x + state.w - 86.0f, rowY + 8.0f, 62.0f, 24.0f, 12.0f,
-                          on ? nvgRGBA(46, 204, 113, 255) : nvgRGBA(90, 100, 116, 255));
-            if (fontId != -1) {
-                nvgFontSize(vg, 12.0f);
-                nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
-                nvgFillColor(vg, nvgRGBA(15, 20, 25, 255));
-                nvgText(vg, state.x + state.w - 55.0f, rowY + 20.0f, on ? "ON" : "OFF", nullptr);
+        const char* labels[3] = {"No Cast Time", "No Skill Delay", "Walk Through Wall"};
+        bool states[3] = {state.noCastTime, state.noSkillDelay, state.walkThroughWall};
+
+        for (int i = 0; i < 3; ++i) {
+            float ry = startY + i * (rowH + 10.0f * scale);
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, rowX, ry, rowW, rowH, 8.0f * scale);
+            nvgFillColor(vg, nvgRGBA(28, 34, 45, 230));
+            nvgFill(vg);
+
+            float pillW = 74.0f * scale;
+            float pillH = 30.0f * scale;
+            float pillX = rowX + rowW - pillW - 14.0f * scale;
+            float pillY = ry + (rowH - pillH) * 0.5f;
+
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, pillX, pillY, pillW, pillH, 15.0f * scale);
+            nvgFillColor(vg, states[i] ? nvgRGBA(34, 197, 94, 240) : nvgRGBA(71, 85, 105, 220));
+            nvgFill(vg);
+
+            if (font >= 0) {
+                nvgFontSize(vg, 17.0f * scale);
                 nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+                nvgFillColor(vg, nvgRGBA(230, 236, 245, 255));
+                nvgText(vg, rowX + 14.0f * scale, ry + rowH * 0.5f, labels[i], nullptr);
+
+                nvgFontSize(vg, 14.0f * scale);
+                nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+                nvgFillColor(vg, nvgRGBA(255, 255, 255, 255));
+                nvgText(vg, pillX + pillW * 0.5f, pillY + pillH * 0.5f, states[i] ? "ON" : "OFF", nullptr);
             }
         }
     } else if (state.activeTab == 1) {
-        for (size_t i = 0; i < state.warps.size(); ++i) {
-            float rowY = contentY + i * 48.0f;
-            fillRoundRect(vg, state.x + 12.0f, rowY, state.w - 24.0f, 40.0f, 8.0f,
-                          nvgRGBA(25, 31, 42, 255));
-            if (fontId != -1) {
-                char buf[128];
-                std::snprintf(buf, sizeof(buf), "%s (%.1f, %.1f)",
-                              state.warps[i].label.c_str(), state.warps[i].x, state.warps[i].z);
-                nvgFontSize(vg, 13.0f);
-                nvgFillColor(vg, nvgRGBA(225, 232, 244, 255));
-                nvgText(vg, state.x + 22.0f, rowY + 20.0f, buf, nullptr);
+        const char* warps[3] = {
+            "Sofya City (-12.5, 84.2)",
+            "El Scaro (210.0, -55.8)",
+            "Dunkel (-98.3, 140.1)"
+        };
+        for (int i = 0; i < 3; ++i) {
+            float ry = startY + i * (rowH + 10.0f * scale);
+            nvgBeginPath(vg);
+            nvgRoundedRect(vg, rowX, ry, rowW, rowH, 8.0f * scale);
+            nvgFillColor(vg, nvgRGBA(28, 34, 45, 230));
+            nvgFill(vg);
+
+            if (font >= 0) {
+                nvgFontSize(vg, 17.0f * scale);
+                nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+                nvgFillColor(vg, nvgRGBA(230, 236, 245, 255));
+                nvgText(vg, rowX + 14.0f * scale, ry + rowH * 0.5f, warps[i], nullptr);
             }
         }
     } else {
-        if (fontId != -1) {
-            nvgFontSize(vg, 14.0f);
-            nvgFillColor(vg, nvgRGBA(190, 205, 225, 255));
-            nvgText(vg, state.x + 18.0f, contentY + 18.0f, state.statusText.c_str(), nullptr);
-        }
-    }
+        // Tab Info: kontrol ukuran menu langsung di layar
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, rowX, startY, rowW, rowH, 8.0f * scale);
+        nvgFillColor(vg, nvgRGBA(28, 34, 45, 230));
+        nvgFill(vg);
 
-    (void)screenW;
-    (void)screenH;
-}
+        float btnSize = 44.0f * scale;
+        float minusX = rowX + rowW - btnSize * 2.0f - 12.0f * scale;
+        float plusX = rowX + rowW - btnSize;
+        float by = startY + (rowH - btnSize) * 0.5f;
 
-void onTouchEvent(MenuState& state, int action, float tx, float ty) {
-    // action: 0 = DOWN, 1 = MOVE, 2 = UP
-    if (action == 0) {
-        if (hitRect(tx, ty, 20.0f, 20.0f, 92.0f, 38.0f)) {
-            state.open = !state.open;
-            return;
-        }
-        if (!state.open) return;
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, minusX, by, btnSize, btnSize, 7.0f * scale);
+        nvgFillColor(vg, nvgRGBA(51, 65, 85, 240));
+        nvgFill(vg);
 
-        if (hitRect(tx, ty, state.x, state.y, state.w, 42.0f)) {
-            state.dragging = true;
-            state.dragOffsetX = tx - state.x;
-            state.dragOffsetY = ty - state.y;
-            return;
-        }
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, plusX, by, btnSize, btnSize, 7.0f * scale);
+        nvgFillColor(vg, nvgRGBA(59, 130, 246, 240));
+        nvgFill(vg);
 
-        // Tab hit-test
-        float tabW = (state.w - 24.0f) / 3.0f;
-        float tabY = state.y + 50.0f;
-        for (int i = 0; i < 3; ++i) {
-            if (hitRect(tx, ty, state.x + 12.0f + i * tabW, tabY, tabW - 6.0f, 30.0f)) {
-                state.activeTab = i;
-                return;
-            }
-        }
+        char scaleText[64];
+        std::snprintf(scaleText, sizeof(scaleText), "Menu Scale: %.0f%%", state.uiScale * 100.0f);
 
-        // Item hit-test
-        float contentY = state.y + 92.0f;
-        if (state.activeTab == 0) {
-            for (size_t i = 0; i < state.features.size(); ++i) {
-                float rowY = contentY + i * 48.0f;
-                if (hitRect(tx, ty, state.x + 12.0f, rowY, state.w - 24.0f, 40.0f)) {
-                    state.features[i].enabled = !state.features[i].enabled;
-                    state.statusText = "Toggle: " + state.features[i].name;
-                    return;
-                }
-            }
-        } else if (state.activeTab == 1) {
-            for (size_t i = 0; i < state.warps.size(); ++i) {
-                float rowY = contentY + i * 48.0f;
-                if (hitRect(tx, ty, state.x + 12.0f, rowY, state.w - 24.0f, 40.0f)) {
-                    state.statusText = "Warp selected: " + state.warps[i].label;
-                    return;
-                }
-            }
+        if (font >= 0) {
+            nvgFontSize(vg, 17.0f * scale);
+            nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+            nvgFillColor(vg, nvgRGBA(230, 236, 245, 255));
+            nvgText(vg, rowX + 14.0f * scale, startY + rowH * 0.5f, scaleText, nullptr);
+
+            nvgFontSize(vg, 20.0f * scale);
+            nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+            nvgFillColor(vg, nvgRGBA(255, 255, 255, 255));
+            nvgText(vg, minusX + btnSize * 0.5f, by + btnSize * 0.5f, "-", nullptr);
+            nvgText(vg, plusX + btnSize * 0.5f, by + btnSize * 0.5f, "+", nullptr);
         }
-    } else if (action == 1 && state.dragging) {
-        state.x = tx - state.dragOffsetX;
-        state.y = ty - state.dragOffsetY;
-    } else if (action == 2) {
-        state.dragging = false;
     }
 }
