@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -64,6 +65,7 @@ std::atomic<float> g_playerGmSpeed{1.0f};
 std::atomic<bool> g_gmSpeedOverrideEnabled{false};
 std::atomic<uintptr_t> g_lastPlayerInstance{0};
 std::atomic<uintptr_t> g_lastWarpInstance{0};
+std::atomic<bool> g_warpJustExecuted{false};
 
 std::atomic<int> g_monsterAttackRepeat{1};
 std::atomic<int> g_skillUseRepeat{1};
@@ -75,7 +77,6 @@ struct PatchBackup {
 };
 
 PatchBackup g_patchItemDelay;
-PatchBackup g_patchNoCastTime;
 PatchBackup g_patchNoSkillDelay;
 PatchBackup g_patchNoSkillMotion;
 
@@ -164,6 +165,8 @@ bool writeMemory(uintptr_t addr, const uint8_t* data, size_t len) {
     size_t protLen = pageEnd - pageStart;
 
     if (mprotect(reinterpret_cast<void*>(pageStart), protLen, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        LOGI("mprotect RWX gagal addr=0x%llx errno=%d (%s)",
+             static_cast<unsigned long long>(addr), errno, std::strerror(errno));
         return false;
     }
     std::memcpy(reinterpret_cast<void*>(addr), data, len);
@@ -178,10 +181,13 @@ bool writeMemory(uintptr_t addr, const uint8_t* data, size_t len) {
 #endif
 }
 
-void applyPatchSwitch(PatchBackup& backup, const char* rvaStr, const char* hexBytes, bool enable) {
+void applyPatchSwitch(PatchBackup& backup, const char* tag, const char* rvaStr, const char* hexBytes, bool enable) {
 #if defined(__aarch64__)
     uintptr_t base = getLibBase(kTargetLibName);
-    if (!base) return;
+    if (!base) {
+        LOGI("PATCH %s skip: base null", tag);
+        return;
+    }
 
     uintptr_t rva = static_cast<uintptr_t>(std::strtoull(rvaStr, nullptr, 16));
     uintptr_t addr = base + rva;
@@ -196,17 +202,18 @@ void applyPatchSwitch(PatchBackup& backup, const char* rvaStr, const char* hexBy
                                     reinterpret_cast<uint8_t*>(addr) + patchBytes.size());
             if (writeMemory(addr, patchBytes.data(), patchBytes.size())) {
                 backup.applied = true;
-                LOGI("PATCH ON %s (0x%llx)", rvaStr, static_cast<unsigned long long>(addr));
+                LOGI("PATCH %s ON rva=%s addr=0x%llx", tag, rvaStr, static_cast<unsigned long long>(addr));
             }
         }
     } else if (backup.applied && backup.addr == addr && !backup.origBytes.empty()) {
         if (writeMemory(backup.addr, backup.origBytes.data(), backup.origBytes.size())) {
             backup.applied = false;
-            LOGI("PATCH OFF %s (0x%llx)", rvaStr, static_cast<unsigned long long>(addr));
+            LOGI("PATCH %s OFF rva=%s addr=0x%llx", tag, rvaStr, static_cast<unsigned long long>(addr));
         }
     }
 #else
     (void)backup;
+    (void)tag;
     (void)rvaStr;
     (void)hexBytes;
     (void)enable;
@@ -250,8 +257,17 @@ void* resolve_player_instance() {
 void sync_player_fields(void* instance) {
     uintptr_t addr = 0;
     if (!is_valid_ptr(instance, addr)) return;
-    g_lastPlayerInstance.store(addr, std::memory_order_release);
-    apply_player_is_fly(instance, g_playerIsFly.load(std::memory_order_acquire));
+    uintptr_t prevPlayer = g_lastPlayerInstance.exchange(addr, std::memory_order_acq_rel);
+
+    if (g_warpJustExecuted.exchange(false, std::memory_order_acq_rel) || prevPlayer != addr) {
+        LOGI("Player sync post-warp/change prev=0x%llx cur=0x%llx",
+             static_cast<unsigned long long>(prevPlayer),
+             static_cast<unsigned long long>(addr));
+    }
+
+    if (g_playerIsFly.load(std::memory_order_acquire)) {
+        apply_player_is_fly(instance, true);
+    }
     if (g_gmSpeedOverrideEnabled.load(std::memory_order_acquire)) {
         apply_player_gm_speed(instance, g_playerGmSpeed.load(std::memory_order_acquire));
     }
@@ -281,6 +297,8 @@ void hook_setWarp(void* instance, int areaID, int warpX, int warpZ) {
     if (is_valid_ptr(instance, addr)) {
         g_lastWarpInstance.store(addr, std::memory_order_release);
     }
+    LOGI("hook_setWarp inst=0x%llx areaID=%d (%d,%d)",
+         static_cast<unsigned long long>(addr), areaID, warpX, warpZ);
     if (orig_setWarp != nullptr) {
         orig_setWarp(instance, areaID, warpX, warpZ);
     }
@@ -292,13 +310,14 @@ bool call_set_warp(int32_t areaID, int32_t warpX, int32_t warpZ) {
         LOGI("setWarp skipped: orig_setWarp is null");
         return false;
     }
-    uintptr_t warpInst = g_lastWarpInstance.load(std::memory_order_acquire);
+    uintptr_t warpInst = g_lastWarpInstance.exchange(0, std::memory_order_acq_rel);
     void* targetInst = (warpInst >= 0x10000ULL) ? reinterpret_cast<void*>(warpInst)
                                                : resolve_player_instance();
     if (targetInst == nullptr) {
         LOGI("setWarp skipped: no valid instance");
         return false;
     }
+    g_warpJustExecuted.store(true, std::memory_order_release);
     orig_setWarp(targetInst, areaID, warpX, warpZ);
     LOGI("setWarp called inst=0x%llx areaID=%d warpX=%d warpZ=%d",
          static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(targetInst)),
@@ -360,16 +379,15 @@ void syncWarpRequestFromMenu() {
 void syncMenuStateToGame() {
     if (g_menu.skillDelay != g_prevSkillDelay) {
         g_prevSkillDelay = g_menu.skillDelay;
-        applyPatchSwitch(g_patchNoSkillDelay, kRvaNoSkillDelay, kHexRetZero, g_menu.skillDelay);
+        applyPatchSwitch(g_patchNoSkillDelay, "NoSkillDelay", kRvaNoSkillDelay, kHexRetZero, g_menu.skillDelay);
     }
     if (g_menu.itemDelay != g_prevItemDelay) {
         g_prevItemDelay = g_menu.itemDelay;
-        applyPatchSwitch(g_patchItemDelay, kRvaItemDelay, kHexItemDelayRet, g_menu.itemDelay);
-        applyPatchSwitch(g_patchNoCastTime, kRvaNoCastTime, kHexRetZero, g_menu.itemDelay);
+        applyPatchSwitch(g_patchItemDelay, "ItemDelay", kRvaItemDelay, kHexItemDelayRet, g_menu.itemDelay);
     }
     if (g_menu.noSkillMotion != g_prevNoSkillMotion) {
         g_prevNoSkillMotion = g_menu.noSkillMotion;
-        applyPatchSwitch(g_patchNoSkillMotion, kRvaNoSkillMotion, kHexRetZero, g_menu.noSkillMotion);
+        applyPatchSwitch(g_patchNoSkillMotion, "NoSkillMotion", kRvaNoSkillMotion, kHexRetZero, g_menu.noSkillMotion);
     }
     if (g_menu.walkthrough != g_prevWalkthrough) {
         g_prevWalkthrough = g_menu.walkthrough;
