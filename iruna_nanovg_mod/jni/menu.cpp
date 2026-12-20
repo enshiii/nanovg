@@ -223,24 +223,24 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
             }
         }
 
-        if (state.activeTab == 0) { // Main
-            float r0 = p.startY + 0 * (p.rowH + p.rowGap);
-            float r1 = p.startY + 1 * (p.rowH + p.rowGap);
-            float r2 = p.startY + 2 * (p.rowH + p.rowGap);
-            float r3 = p.startY + 3 * (p.rowH + p.rowGap);
-            float r4 = p.startY + 4 * (p.rowH + p.rowGap);
-            float r5 = p.startY + 5 * (p.rowH + p.rowGap);
-            
+        if (state.activeTab == 0) { // 1. Main (0:SkillDelay, 1:ItemDelay, 2:NoCastTime, 3:Walkthrough, 4:NoSkillMotion, 5:MoveSpeed)
+            constexpr int kMainRows = 6;
+            for (int i = 0; i < kMainRows; ++i) {
+                float ry = p.startY + i * (p.rowH + p.rowGap);
+                if (!hitRect(x, y, p.contentX, ry, p.contentW, p.rowH)) continue;
 
-            if (hitRect(x, y, p.contentX, r0, p.contentW, p.rowH)) state.skillDelay = !state.skillDelay;
-            else if (hitRect(x, y, p.contentX, r1, p.contentW, p.rowH)) state.itemDelay = !state.itemDelay;
-            else if (hitRect(x, y, p.contentX, r2, p.contentW, p.rowH)) state.walkthrough = !state.walkthrough;
-            else if (hitRect(x, y, p.contentX, r3, p.contentW, p.rowH)) state.noSkillMotion = !state.noSkillMotion;
-            else if (hitRect(x, y, p.contentX, r4, p.contentW, p.rowH)) {
-                float tx, ty, tw, th;
-                getSliderTrack(p, r4, tx, ty, tw, th);
-                state.activeSlider = 0;
-                applySliderValue(state, 0, x, tx, tw);
+                if (i == 0) state.skillDelay = !state.skillDelay;
+                else if (i == 1) state.itemDelay = !state.itemDelay;
+                else if (i == 2) state.noCastTime = !state.noCastTime;
+                else if (i == 3) state.walkthrough = !state.walkthrough;
+                else if (i == 4) state.noSkillMotion = !state.noSkillMotion;
+                else if (i == 5) {
+                    float tx, ty, tw, th;
+                    getSliderTrack(p, ry, tx, ty, tw, th);
+                    state.activeSlider = 0;
+                    applySliderValue(state, 0, x, tx, tw);
+                }
+                break;
             }
         } else if (state.activeTab == 1) { // Warp (note di index 0, button di index 1 & 2)
             float r1 = p.startY + 1 * (p.rowH + p.rowGap);
@@ -293,7 +293,7 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
                 state.btnY = y - state.btnOffsetY;
                 clampButton(state);
             }
-        } else if (state.activeSlider != -1) {
+             } else if (state.activeSlider != -1) {
             float rowY = p.startY;
             if (state.activeSlider == 0) rowY = p.startY + 5 * (p.rowH + p.rowGap);
             else if (state.activeSlider == 1) rowY = p.startY + 0 * (p.rowH + p.rowGap);
