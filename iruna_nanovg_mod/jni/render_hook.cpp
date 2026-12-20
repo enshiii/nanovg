@@ -62,6 +62,11 @@ void ensureInit() {
 
 EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
     if (eglGetCurrentContext() != EGL_NO_CONTEXT && surface != EGL_NO_SURFACE) {
+        EGLSurface drawSurf = eglGetCurrentSurface(EGL_DRAW);
+        if (drawSurf == EGL_NO_SURFACE || drawSurf != surface) {
+            return orig_eglSwapBuffers ? orig_eglSwapBuffers(dpy, surface) : EGL_FALSE;
+        }
+
         EGLint w = 0, h = 0;
         eglQuerySurface(dpy, surface, EGL_WIDTH, &w);
         eglQuerySurface(dpy, surface, EGL_HEIGHT, &h);
@@ -74,15 +79,17 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
                 GLint prevProgram = 0;
                 GLint prevArrayBuf = 0;
                 GLint prevElemBuf = 0;
+                GLint prevUnpackBuf = 0;
                 GLint prevVao = 0;
                 GLint prevActiveTex = 0;
                 GLint prevTex2D = 0;
                 GLint prevUnpackAlign = 4;
-                GLint prevDrawFbo = 0;
-                GLint prevReadFbo = 0;
+                GLint prevRowLen = 0, prevSkipRows = 0, prevSkipPixels = 0;
+                GLint prevDrawFbo = 0, prevReadFbo = 0;
                 GLint prevBlendSrcRgb = 0, prevBlendDstRgb = 0;
                 GLint prevBlendSrcAlpha = 0, prevBlendDstAlpha = 0;
                 GLint prevBlendEqRgb = 0, prevBlendEqAlpha = 0;
+                GLint prevAttribEnabled[8] = {0};
                 GLboolean prevColorMask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
 
                 glGetIntegerv(GL_VIEWPORT, prevViewport);
@@ -90,10 +97,14 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
                 glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
                 glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevArrayBuf);
                 glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &prevElemBuf);
+                glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &prevUnpackBuf);
                 glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
                 glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActiveTex);
                 glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex2D);
                 glGetIntegerv(GL_UNPACK_ALIGNMENT, &prevUnpackAlign);
+                glGetIntegerv(GL_UNPACK_ROW_LENGTH, &prevRowLen);
+                glGetIntegerv(GL_UNPACK_SKIP_ROWS, &prevSkipRows);
+                glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &prevSkipPixels);
                 glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFbo);
                 glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevReadFbo);
                 glGetIntegerv(GL_BLEND_SRC_RGB, &prevBlendSrcRgb);
@@ -103,6 +114,9 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
                 glGetIntegerv(GL_BLEND_EQUATION_RGB, &prevBlendEqRgb);
                 glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &prevBlendEqAlpha);
                 glGetBooleanv(GL_COLOR_WRITEMASK, prevColorMask);
+                for (int i = 0; i < 8; ++i) {
+                    glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &prevAttribEnabled[i]);
+                }
 
                 GLboolean blendOn = glIsEnabled(GL_BLEND);
                 GLboolean scissorOn = glIsEnabled(GL_SCISSOR_TEST);
@@ -128,11 +142,20 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
                 glBindVertexArray(prevVao);
                 glBindBuffer(GL_ARRAY_BUFFER, prevArrayBuf);
                 glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, prevElemBuf);
+                glBindBuffer(GL_PIXEL_UNPACK_BUFFER, prevUnpackBuf);
                 glUseProgram(prevProgram);
+
+                for (int i = 0; i < 8; ++i) {
+                    if (prevAttribEnabled[i]) glEnableVertexAttribArray(i);
+                    else glDisableVertexAttribArray(i);
+                }
 
                 glActiveTexture(prevActiveTex);
                 glBindTexture(GL_TEXTURE_2D, prevTex2D);
                 glPixelStorei(GL_UNPACK_ALIGNMENT, prevUnpackAlign);
+                glPixelStorei(GL_UNPACK_ROW_LENGTH, prevRowLen);
+                glPixelStorei(GL_UNPACK_SKIP_ROWS, prevSkipRows);
+                glPixelStorei(GL_UNPACK_SKIP_PIXELS, prevSkipPixels);
 
                 glBlendFuncSeparate(prevBlendSrcRgb, prevBlendDstRgb,
                                       prevBlendSrcAlpha, prevBlendDstAlpha);
