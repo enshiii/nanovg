@@ -38,25 +38,22 @@ PanelLayout calcLayout(const MenuState& state) {
     return p;
 }
 
-void setKeyInput(MenuState& state, const char* src) {
-    std::snprintf(state.keyInput, sizeof(state.keyInput), "%s", src ? src : "");
-    state.keyLen = static_cast<int>(std::strlen(state.keyInput));
-}
-
 void popKeyChar(MenuState& state) {
     if (state.keyLen > 0) {
         state.keyInput[--state.keyLen] = '\0';
     }
 }
 
-void getLoginButtons(const PanelLayout& p, float& boxX, float& boxY, float& boxW,
-                     float& btnY, float& btnH, float& delX, float& delW,
-                     float& loginX, float& loginW) {
+void getLoginRects(const PanelLayout& p, float& boxX, float& boxY, float& boxW,
+                   float& fieldY, float& fieldH,
+                   float& btnY, float& btnH,
+                   float& delX, float& delW,
+                   float& loginX, float& loginW) {
     boxX = p.contentX;
     boxY = p.y + p.titleH + 18.0f;
     boxW = p.contentW;
-    float fieldY = boxY + 56.0f;
-    float fieldH = 44.0f;
+    fieldY = boxY + 56.0f;
+    fieldH = 44.0f;
     btnY = fieldY + fieldH + 14.0f;
     btnH = 46.0f;
     float gap = 10.0f;
@@ -163,8 +160,8 @@ void drawSliderRow(NVGcontext* vg, const PanelLayout& p, int rowIdx, const char*
 }
 
 void drawLoginView(NVGcontext* vg, const PanelLayout& p, const MenuState& state, int font) {
-    float boxX, boxY, boxW, btnY, btnH, delX, delW, loginX, loginW;
-    getLoginButtons(p, boxX, boxY, boxW, btnY, btnH, delX, delW, loginX, loginW);
+    float boxX, boxY, boxW, fieldY, fieldH, btnY, btnH, delX, delW, loginX, loginW;
+    getLoginRects(p, boxX, boxY, boxW, fieldY, fieldH, btnY, btnH, delX, delW, loginX, loginW);
 
     drawText(vg, font, boxX, boxY + 12.0f, 18.0f,
              nvgRGBA(238, 244, 255, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "LOGIN REQUIRED");
@@ -172,8 +169,6 @@ void drawLoginView(NVGcontext* vg, const PanelLayout& p, const MenuState& state,
              state.authError ? nvgRGBA(240, 92, 92, 255) : nvgRGBA(162, 176, 198, 255),
              NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, state.authStatus);
 
-    float fieldY = boxY + 56.0f;
-    float fieldH = 44.0f;
     nvgBeginPath(vg);
     nvgRoundedRect(vg, boxX, fieldY, boxW, fieldH, 6.0f);
     nvgFillColor(vg, nvgRGBA(20, 24, 32, 245));
@@ -189,7 +184,7 @@ void drawLoginView(NVGcontext* vg, const PanelLayout& p, const MenuState& state,
 
     drawText(vg, font, boxX + 14.0f, fieldY + fieldH * 0.5f + 1.0f, 16.0f,
              nvgRGBA(235, 242, 255, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE,
-             state.keyLen > 0 ? masked : "Enter access key...");
+             state.keyLen > 0 ? masked : "Tap untuk buka keyboard...");
 
     // DEL
     nvgBeginPath(vg);
@@ -209,13 +204,33 @@ void drawLoginView(NVGcontext* vg, const PanelLayout& p, const MenuState& state,
 }
 } // namespace
 
+void setMenuKeyInput(MenuState& state, const char* key) {
+    std::snprintf(state.keyInput, sizeof(state.keyInput), "%s", key ? key : "");
+    state.keyLen = static_cast<int>(std::strlen(state.keyInput));
+}
+
+bool verifyMenuLogin(MenuState& state) {
+    if (std::strcmp(state.keyInput, kExpectedLoginKey) == 0) {
+        state.loggedIn = true;
+        state.requestKeyboard = false;
+        state.authError = false;
+        std::snprintf(state.authStatus, sizeof(state.authStatus), "Authenticated");
+        return true;
+    }
+    state.loggedIn = false;
+    state.authError = true;
+    std::snprintf(state.authStatus, sizeof(state.authStatus), "Key salah! Coba lagi");
+    return false;
+}
+
 void initDefaultMenu(MenuState& state) {
     state.visible = true;
     state.minimized = false;
     state.activeTab = 0;
 
     state.loggedIn = false;
-    setKeyInput(state, "");
+    state.requestKeyboard = false;
+    setMenuKeyInput(state, "");
     std::snprintf(state.authStatus, sizeof(state.authStatus), "Masukkan key untuk masuk");
     state.authError = false;
 
@@ -277,23 +292,19 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
         if (state.minimized) return;
 
         if (!state.loggedIn) {
-            float boxX, boxY, boxW, btnY, btnH, delX, delW, loginX, loginW;
-            getLoginButtons(p, boxX, boxY, boxW, btnY, btnH, delX, delW, loginX, loginW);
+            float boxX, boxY, boxW, fieldY, fieldH, btnY, btnH, delX, delW, loginX, loginW;
+            getLoginRects(p, boxX, boxY, boxW, fieldY, fieldH, btnY, btnH, delX, delW, loginX, loginW);
 
+            if (hitRect(x, y, boxX, fieldY, boxW, fieldH)) {
+                state.requestKeyboard = true;
+                return;
+            }
             if (hitRect(x, y, delX, btnY, delW, btnH)) {
                 popKeyChar(state);
                 return;
             }
             if (hitRect(x, y, loginX, btnY, loginW, btnH)) {
-                if (std::strcmp(state.keyInput, kExpectedLoginKey) == 0) {
-                    state.loggedIn = true;
-                    state.authError = false;
-                    std::snprintf(state.authStatus, sizeof(state.authStatus), "Authenticated");
-                } else {
-                    state.loggedIn = false;
-                    state.authError = true;
-                    std::snprintf(state.authStatus, sizeof(state.authStatus), "Key salah! Coba lagi");
-                }
+                verifyMenuLogin(state);
                 return;
             }
             return;
