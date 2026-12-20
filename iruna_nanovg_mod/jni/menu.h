@@ -2,12 +2,16 @@
 
 struct MenuState {
     bool visible = true;
-    int activeTab = 0; // 0: Main, 1: Warp, 2: Info
+    int activeTab = 0; // 0: Main, 1: Warp, 2: Misc, 3: Info
 
-    // Toggle fitur contoh
+    // Toggle fitur Main
     bool noCastTime = false;
     bool noSkillDelay = false;
     bool walkThroughWall = false;
+
+    // Toggle fitur Misc
+    bool autoLoot = false;
+    bool fastRespawn = false;
 
     // Skala ukuran panel & tab menu
     float uiScale = 1.0f;
@@ -15,7 +19,7 @@ struct MenuState {
     // Posisi panel utama
     float panelX = 110.0f;
     float panelY = 120.0f;
-    float panelW = 540.0f;
+    float panelW = 560.0f;
     float panelH = 340.0f;
 
     // Posisi tombol floating HIDE/MENU (bisa di-drag)
