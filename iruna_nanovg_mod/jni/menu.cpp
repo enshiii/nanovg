@@ -1,638 +1,535 @@
-#include <EGL/egl.h>
-#include <GLES3/gl3.h>
-#include <jni.h>
-#include <pthread.h>
-#include <dlfcn.h>
-#include <unistd.h>
-#include <atomic>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <android/log.h>
-
-#include "nanovg.h"
-#define NANOVG_GLES3_IMPLEMENTATION
-#include "nanovg_gl.h"
 #include "menu.h"
-#include "font_data.h"
-#include "dobby.h"
 
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "IRUNA_NVG", __VA_ARGS__)
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
 
 namespace {
-constexpr const char* kTargetLibName = "libil2cpp.so";
+constexpr const char* kExpectedLoginKey = "WhiteCatEnshii";
 
-constexpr uintptr_t PLAYER_IS_FLY_OFFSET = 0xB4;
-constexpr uintptr_t PLAYER_GM_SPEED_OFFSET = 0x258;
+struct PanelLayout {
+    float x, y, w, h;
+    float titleH;
+    float tabY, tabH, tabW, tabGap;
+    float contentX, contentW;
+    float startY, rowH, rowGap;
+};
 
-constexpr int32_t TARGET_WARP8_AREA_ID = 80000;
-constexpr int32_t TARGET_WARP8_X       = 5000;
-constexpr int32_t TARGET_WARP8_Z       = 5000;
-
-constexpr int32_t TARGET_WARP9_AREA_ID = 80010;
-constexpr int32_t TARGET_WARP9_X       = 5000;
-constexpr int32_t TARGET_WARP9_Z       = 5000;
-
-// RVA libil2cpp.so (arm64-v8a)
-constexpr uintptr_t kRvaPlayerGetInstance         = 0x21B6B58;
-constexpr uintptr_t kRvaPlayerMove                = 0x21CD930;
-constexpr uintptr_t kRvaSetWarp                   = 0x28D42C4;
-constexpr uintptr_t kRvaMonsterToAttack           = 0x208CB84;
-constexpr uintptr_t kRvaSkillUse                  = 0x208CBFC;
-
-constexpr uintptr_t kRvaSetItemDelay              = 0x21AC938; // Player$$setItemDelay
-constexpr uintptr_t kRvaGetDelayTime              = 0x24950F4; // SkillManager$$getDelayTime
-constexpr uintptr_t kRvaCalcDelayTime             = 0x2496068; // SkillManager$$CalcDelayTime
-constexpr uintptr_t kRvaCommonCalcSkillDelayTime  = 0x24961C0; // SkillManager$$CommonCalculateSkillDelayTime
-constexpr uintptr_t kRvaGetSkillMotion            = 0x24B5150; // SkillManager$$getSkillMotion
-constexpr uintptr_t kRvaGetCastTime               = 0x249394C; // SkillManager$$getCastTime
-
-NVGcontext* g_vg = nullptr;
-int g_font = -1;
-bool g_inited = false;
-MenuState g_menu;
-
-std::atomic<int> g_lastSeenWarpId{-1};
-std::atomic<int> g_pendingWarpId{-1};
-
-std::atomic<bool> g_playerIsFly{false};
-std::atomic<float> g_playerGmSpeed{1.0f};
-std::atomic<bool> g_gmSpeedOverrideEnabled{false};
-std::atomic<uintptr_t> g_lastPlayerInstance{0};
-std::atomic<uintptr_t> g_lastWarpInstance{0};
-std::atomic<bool> g_warpJustExecuted{false};
-
-std::atomic<int> g_monsterAttackRepeat{1};
-std::atomic<int> g_skillUseRepeat{1};
-
-bool g_prevWalkthrough = false;
-float g_prevMoveSpeed = -1.0f;
-int g_prevMultiAttack = -1;
-int g_prevMultiSkill = -1;
-
-using eglSwapBuffers_fn = EGLBoolean (*)(EGLDisplay, EGLSurface);
-eglSwapBuffers_fn orig_eglSwapBuffers = nullptr;
-
-void* (*orig_Player_get_Instance)() = nullptr;
-void (*orig_Player_Move)(void* instance) = nullptr;
-void (*orig_setWarp)(void* instance, int areaID, int warpX, int warpZ) = nullptr;
-void (*orig_MonsterToAttack)(void* instance, int monsterID, int skillID) = nullptr;
-void (*orig_SkillUse)(void* instance, int16_t skillID, int8_t skillLv, int32_t targetUUID, int8_t targetKind) = nullptr;
-
-void (*orig_setItemDelay)(void* instance, int type) = nullptr;
-float (*orig_getDelayTime)(void* instance) = nullptr;
-float (*orig_CalcDelayTime)(void* instance) = nullptr;
-float (*orig_CommonCalcSkillDelayTime)(void* instance) = nullptr;
-int (*orig_getSkillMotion)(void* instance, int skillID) = nullptr;
-int (*orig_getCastTime)(void* instance, void* skill, int useSspd) = nullptr;
-
-bool isAuthReady() {
-    return g_menu.loggedIn;
+bool hitRect(float px, float py, float rx, float ry, float rw, float rh) {
+    return px >= rx && px <= rx + rw && py >= ry && py <= ry + rh;
 }
 
-bool isLibraryLoaded(const char* name) {
-    FILE* fp = std::fopen("/proc/self/maps", "r");
-    if (!fp) return false;
-    char line[512];
-    bool found = false;
-    while (std::fgets(line, sizeof(line), fp)) {
-        if (std::strstr(line, name)) {
-            found = true;
-            break;
-        }
-    }
-    std::fclose(fp);
-    return found;
+PanelLayout calcLayout(const MenuState& state) {
+    PanelLayout p{};
+    p.x = state.panelX;
+    p.y = state.panelY;
+    p.w = state.panelW * state.uiScale;
+    p.h = state.panelH * state.uiScale;
+    p.titleH = 42.0f * state.uiScale;
+    p.tabGap = 8.0f * state.uiScale;
+    p.tabY = p.y + p.titleH + 8.0f * state.uiScale;
+    p.tabH = 34.0f * state.uiScale;
+    p.contentX = p.x + 14.0f * state.uiScale;
+    p.contentW = p.w - 28.0f * state.uiScale;
+    p.tabW = (p.contentW - p.tabGap * 3.0f) / 4.0f;
+    p.startY = p.tabY + p.tabH + 16.0f * state.uiScale;
+    p.rowH = 46.0f * state.uiScale;
+    p.rowGap = 10.0f * state.uiScale;
+    return p;
 }
 
-uintptr_t getLibBase(const char* name) {
-    FILE* fp = std::fopen("/proc/self/maps", "r");
-    if (!fp) return 0;
-    char line[512];
-    uintptr_t base = 0;
-    while (std::fgets(line, sizeof(line), fp)) {
-        if (std::strstr(line, name)) {
-            base = static_cast<uintptr_t>(std::strtoull(line, nullptr, 16));
-            break;
-        }
-    }
-    std::fclose(fp);
-    return base;
+void setKeyInput(MenuState& state, const char* src) {
+    std::snprintf(state.keyInput, sizeof(state.keyInput), "%s", src ? src : "");
+    state.keyLen = static_cast<int>(std::strlen(state.keyInput));
 }
 
-bool is_valid_ptr(void* instance, uintptr_t& outAddr) {
-#if defined(__aarch64__)
-    if (instance == nullptr) return false;
-    uintptr_t addr = reinterpret_cast<uintptr_t>(instance);
-    if (addr < 0x10000ULL || addr >= 0x0000800000000000ULL || (addr & 0x7ULL) != 0) {
-        return false;
-    }
-    outAddr = addr;
-    return true;
-#else
-    (void)instance;
-    (void)outAddr;
-    return false;
-#endif
-}
-
-bool apply_player_is_fly(void* instance, bool enable) {
-    uintptr_t addr = 0;
-    if (!is_valid_ptr(instance, addr)) return false;
-    auto* isFlyPtr = reinterpret_cast<uint8_t*>(addr + PLAYER_IS_FLY_OFFSET);
-    *isFlyPtr = enable ? 1 : 0;
-    return true;
-}
-
-bool apply_player_gm_speed(void* instance, float speed) {
-    uintptr_t addr = 0;
-    if (!is_valid_ptr(instance, addr)) return false;
-    auto* gmSpeedPtr = reinterpret_cast<float*>(addr + PLAYER_GM_SPEED_OFFSET);
-    *gmSpeedPtr = speed;
-    return true;
-}
-
-void* resolve_player_instance() {
-#if defined(__aarch64__)
-    if (orig_Player_get_Instance != nullptr) {
-        void* player = orig_Player_get_Instance();
-        uintptr_t addr = 0;
-        if (is_valid_ptr(player, addr)) {
-            g_lastPlayerInstance.store(addr, std::memory_order_release);
-            return player;
-        }
-    }
-    uintptr_t lastInst = g_lastPlayerInstance.load(std::memory_order_acquire);
-    if (lastInst >= 0x10000ULL) {
-        return reinterpret_cast<void*>(lastInst);
-    }
-#endif
-    return nullptr;
-}
-
-void sync_player_fields(void* instance) {
-    uintptr_t addr = 0;
-    if (!is_valid_ptr(instance, addr)) return;
-    uintptr_t prevPlayer = g_lastPlayerInstance.exchange(addr, std::memory_order_acq_rel);
-
-    if (g_warpJustExecuted.exchange(false, std::memory_order_acq_rel) || prevPlayer != addr) {
-        LOGI("Player sync post-warp/change prev=0x%llx cur=0x%llx",
-             static_cast<unsigned long long>(prevPlayer),
-             static_cast<unsigned long long>(addr));
-    }
-
-    if (!isAuthReady()) return;
-
-    if (g_playerIsFly.load(std::memory_order_acquire)) {
-        apply_player_is_fly(instance, true);
-    }
-    if (g_gmSpeedOverrideEnabled.load(std::memory_order_acquire)) {
-        apply_player_gm_speed(instance, g_playerGmSpeed.load(std::memory_order_acquire));
+void popKeyChar(MenuState& state) {
+    if (state.keyLen > 0) {
+        state.keyInput[--state.keyLen] = '\0';
     }
 }
 
-void* hook_Player_get_Instance() {
-    if (orig_Player_get_Instance != nullptr) {
-        void* player = orig_Player_get_Instance();
-        uintptr_t addr = 0;
-        if (is_valid_ptr(player, addr)) {
-            g_lastPlayerInstance.store(addr, std::memory_order_release);
-        }
-        return player;
-    }
-    return nullptr;
+void getSliderTrack(const PanelLayout& p, float rowY, float& tx, float& ty, float& tw, float& th) {
+    tw = p.contentW * 0.42f;
+    th = 10.0f * (p.rowH / 46.0f);
+    tx = p.contentX + p.contentW - tw - 12.0f;
+    ty = rowY + (p.rowH - th) * 0.5f;
 }
 
-void hook_Player_Move(void* instance) {
-    sync_player_fields(instance);
-    if (orig_Player_Move != nullptr) {
-        orig_Player_Move(instance);
+void applySliderValue(MenuState& state, int sliderId, float touchX, float tx, float tw) {
+    float t = 0.0f;
+    if (tw > 1.0f) {
+        t = (touchX - tx) / tw;
+        t = std::clamp(t, 0.0f, 1.0f);
     }
-}
 
-void hook_setWarp(void* instance, int areaID, int warpX, int warpZ) {
-    uintptr_t addr = 0;
-    if (is_valid_ptr(instance, addr)) {
-        g_lastWarpInstance.store(addr, std::memory_order_release);
-    }
-    LOGI("hook_setWarp inst=0x%llx areaID=%d (%d,%d)",
-         static_cast<unsigned long long>(addr), areaID, warpX, warpZ);
-    if (orig_setWarp != nullptr) {
-        orig_setWarp(instance, areaID, warpX, warpZ);
+    if (sliderId == 0) {
+        state.movementSpeed = 1.0f + t * 9.0f;
+    } else if (sliderId == 1) {
+        state.multiAttack = 1 + static_cast<int>(t * 99.0f + 0.5f);
+    } else if (sliderId == 2) {
+        state.multiSkill = 1 + static_cast<int>(t * 4.0f + 0.5f);
+    } else if (sliderId == 3) {
+        state.menuAlpha = 0.35f + t * 0.65f;
+    } else if (sliderId == 4) {
+        state.uiScale = 0.80f + t * 0.45f;
     }
 }
 
-bool call_set_warp(int32_t areaID, int32_t warpX, int32_t warpZ) {
-#if defined(__aarch64__)
-    if (!isAuthReady()) {
-        LOGI("setWarp blocked: not logged in");
-        return false;
+void drawText(NVGcontext* vg, int font, float x, float y, float size, NVGcolor col, int align, const char* text) {
+    if (font >= 0) {
+        nvgFontFaceId(vg, font);
     }
-    if (orig_setWarp == nullptr) {
-        LOGI("setWarp skipped: orig_setWarp is null");
-        return false;
-    }
-    uintptr_t warpInst = g_lastWarpInstance.exchange(0, std::memory_order_acq_rel);
-    void* targetInst = (warpInst >= 0x10000ULL) ? reinterpret_cast<void*>(warpInst)
-                                               : resolve_player_instance();
-    if (targetInst == nullptr) {
-        LOGI("setWarp skipped: no valid instance");
-        return false;
-    }
-    g_warpJustExecuted.store(true, std::memory_order_release);
-    orig_setWarp(targetInst, areaID, warpX, warpZ);
-    LOGI("setWarp called inst=0x%llx areaID=%d warpX=%d warpZ=%d",
-         static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(targetInst)),
-         areaID, warpX, warpZ);
-    return true;
-#else
-    (void)areaID;
-    (void)warpX;
-    (void)warpZ;
-    return false;
-#endif
+    nvgFontSize(vg, size);
+    nvgFillColor(vg, col);
+    nvgTextAlign(vg, align);
+    nvgText(vg, x, y, text, nullptr);
 }
 
-void hook_MonsterToAttack(void* instance, int monsterID, int skillID) {
-    static thread_local bool inCall = false;
-    if (orig_MonsterToAttack == nullptr) return;
-    if (inCall || !isAuthReady()) {
-        orig_MonsterToAttack(instance, monsterID, skillID);
-        return;
-    }
-    int repeatCount = g_monsterAttackRepeat.load(std::memory_order_acquire);
-    if (repeatCount < 1) repeatCount = 1;
-    if (repeatCount > 100) repeatCount = 100;
+void drawToggleRow(NVGcontext* vg, const PanelLayout& p, int rowIdx, const char* label, bool value, int font) {
+    float ry = p.startY + rowIdx * (p.rowH + p.rowGap);
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, p.contentX, ry, p.contentW, p.rowH, 6.0f);
+    nvgFillColor(vg, nvgRGBA(36, 42, 54, 220));
+    nvgFill(vg);
 
-    inCall = true;
-    for (int i = 0; i < repeatCount; ++i) {
-        orig_MonsterToAttack(instance, monsterID, skillID);
-    }
-    inCall = false;
+    drawText(vg, font, p.contentX + 14.0f, ry + p.rowH * 0.5f + 5.0f, 16.0f * (p.rowH / 46.0f),
+             nvgRGBA(232, 238, 248, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, label);
+
+    float bw = 72.0f;
+    float bh = 28.0f;
+    float bx = p.contentX + p.contentW - bw - 12.0f;
+    float by = ry + (p.rowH - bh) * 0.5f;
+
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, bx, by, bw, bh, 5.0f);
+    nvgFillColor(vg, value ? nvgRGBA(24, 158, 92, 255) : nvgRGBA(64, 72, 88, 255));
+    nvgFill(vg);
+
+    drawText(vg, font, bx + bw * 0.5f, by + bh * 0.5f + 1.0f, 13.0f,
+             nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, value ? "ON" : "OFF");
 }
 
-void hook_SkillUse(void* instance, int16_t skillID, int8_t skillLv, int32_t targetUUID, int8_t targetKind) {
-    static thread_local bool inCall = false;
-    if (orig_SkillUse == nullptr) return;
-    if (inCall || !isAuthReady()) {
-        orig_SkillUse(instance, skillID, skillLv, targetUUID, targetKind);
-        return;
-    }
-    int repeatCount = g_skillUseRepeat.load(std::memory_order_acquire);
-    if (repeatCount < 1) repeatCount = 1;
-    if (repeatCount > 5) repeatCount = 5;
+void drawSliderRow(NVGcontext* vg, const PanelLayout& p, int rowIdx, const char* label,
+                   const char* valueText, float norm01, int font) {
+    float ry = p.startY + rowIdx * (p.rowH + p.rowGap);
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, p.contentX, ry, p.contentW, p.rowH, 6.0f);
+    nvgFillColor(vg, nvgRGBA(36, 42, 54, 220));
+    nvgFill(vg);
 
-    inCall = true;
-    for (int i = 0; i < repeatCount; ++i) {
-        orig_SkillUse(instance, skillID, skillLv, targetUUID, targetKind);
-    }
-    inCall = false;
+    drawText(vg, font, p.contentX + 14.0f, ry + 16.0f, 15.0f,
+             nvgRGBA(232, 238, 248, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, label);
+    drawText(vg, font, p.contentX + 14.0f, ry + 34.0f, 12.0f,
+             nvgRGBA(165, 178, 198, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, valueText);
+
+    float tx, ty, tw, th;
+    getSliderTrack(p, ry, tx, ty, tw, th);
+    norm01 = std::clamp(norm01, 0.0f, 1.0f);
+
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, tx, ty, tw, th, th * 0.5f);
+    nvgFillColor(vg, nvgRGBA(68, 78, 96, 255));
+    nvgFill(vg);
+
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, tx, ty, tw * norm01, th, th * 0.5f);
+    nvgFillColor(vg, nvgRGBA(48, 134, 245, 255));
+    nvgFill(vg);
+
+    float kx = tx + tw * norm01;
+    nvgBeginPath(vg);
+    nvgCircle(vg, kx, ty + th * 0.5f, 9.0f);
+    nvgFillColor(vg, nvgRGBA(245, 248, 255, 255));
+    nvgFill(vg);
 }
 
-void hook_setItemDelay(void* instance, int type) {
-    if (isAuthReady() && g_menu.itemDelay) {
-        return;
+void drawLoginView(NVGcontext* vg, const PanelLayout& p, const MenuState& state, int font) {
+    float boxX = p.contentX;
+    float boxY = p.y + p.titleH + 18.0f;
+    float boxW = p.contentW;
+
+    drawText(vg, font, boxX, boxY + 12.0f, 18.0f,
+             nvgRGBA(238, 244, 255, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "LOGIN REQUIRED");
+    drawText(vg, font, boxX, boxY + 36.0f, 13.0f,
+             state.authError ? nvgRGBA(240, 92, 92, 255) : nvgRGBA(162, 176, 198, 255),
+             NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, state.authStatus);
+
+    float fieldY = boxY + 56.0f;
+    float fieldH = 44.0f;
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, boxX, fieldY, boxW, fieldH, 6.0f);
+    nvgFillColor(vg, nvgRGBA(20, 24, 32, 245));
+    nvgFill(vg);
+    nvgStrokeColor(vg, state.authError ? nvgRGBA(235, 80, 80, 255) : nvgRGBA(72, 126, 220, 255));
+    nvgStrokeWidth(vg, 1.5f);
+    nvgStroke(vg);
+
+    char masked[64] = "";
+    int showLen = std::min(state.keyLen, static_cast<int>(sizeof(masked)) - 1);
+    for (int i = 0; i < showLen; ++i) masked[i] = '*';
+    masked[showLen] = '\0';
+
+    drawText(vg, font, boxX + 14.0f, fieldY + fieldH * 0.5f + 1.0f, 16.0f,
+             nvgRGBA(235, 242, 255, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE,
+             state.keyLen > 0 ? masked : "Enter access key...");
+
+    float btnY = fieldY + fieldH + 14.0f;
+    float btnH = 44.0f;
+    float gap = 10.0f;
+    float w1 = (boxW - gap * 2.0f) * 0.34f;
+    float w2 = (boxW - gap * 2.0f) * 0.24f;
+    float w3 = boxW - gap * 2.0f - w1 - w2;
+
+    const char* labels[3] = {"FILL KEY", "DEL", "LOGIN"};
+    float xs[3] = {boxX, boxX + w1 + gap, boxX + w1 + gap + w2 + gap};
+    float ws[3] = {w1, w2, w3};
+    NVGcolor cols[3] = {
+        nvgRGBA(52, 64, 84, 255),
+        nvgRGBA(120, 56, 56, 255),
+        nvgRGBA(24, 158, 92, 255),
+    };
+
+    for (int i = 0; i < 3; ++i) {
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, xs[i], btnY, ws[i], btnH, 6.0f);
+        nvgFillColor(vg, cols[i]);
+        nvgFill(vg);
+        drawText(vg, font, xs[i] + ws[i] * 0.5f, btnY + btnH * 0.5f + 1.0f, 14.0f,
+                 nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, labels[i]);
     }
-    if (orig_setItemDelay != nullptr) {
-        orig_setItemDelay(instance, type);
+
+    float qY = btnY + btnH + 12.0f;
+    float qH = 38.0f;
+    const char* quick[4] = {"White", "Cat", "Enshii", "CLR"};
+    float qw = (boxW - gap * 3.0f) / 4.0f;
+    for (int i = 0; i < 4; ++i) {
+        float qx = boxX + i * (qw + gap);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, qx, qY, qw, qH, 6.0f);
+        nvgFillColor(vg, nvgRGBA(40, 48, 64, 255));
+        nvgFill(vg);
+        drawText(vg, font, qx + qw * 0.5f, qY + qH * 0.5f + 1.0f, 13.0f,
+                 nvgRGBA(220, 230, 246, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, quick[i]);
     }
 }
+} // namespace
 
-float hook_getDelayTime(void* instance) {
-    static int hitLogs = 0;
-    if (isAuthReady() && g_menu.skillDelay) {
-        if (hitLogs < 8) {
-            LOGI("HIT SkillManager.getDelayTime inst=%p -> 0.0f", instance);
-            ++hitLogs;
-        }
-        return 0.0f;
-    }
-    if (orig_getDelayTime != nullptr) {
-        return orig_getDelayTime(instance);
-    }
-    return 0.0f;
+void initDefaultMenu(MenuState& state) {
+    state.visible = true;
+    state.minimized = false;
+    state.activeTab = 0;
+
+    state.loggedIn = false;
+    setKeyInput(state, "");
+    std::snprintf(state.authStatus, sizeof(state.authStatus), "Tap FILL KEY lalu LOGIN");
+    state.authError = false;
+
+    state.skillDelay = false;
+    state.itemDelay = false;
+    state.noCastTime = false;
+    state.walkthrough = false;
+    state.noSkillMotion = false;
+    state.movementSpeed = 1.0f;
+
+    state.selectedWarp = 0;
+    state.lastWarpId = -1;
+    std::snprintf(state.warpStatus, sizeof(state.warpStatus), "Ready");
+
+    state.multiAttack = 1;
+    state.multiSkill = 1;
+    state.menuAlpha = 0.92f;
+    state.uiScale = 1.0f;
+
+    state.panelX = 240.0f;
+    state.panelY = 80.0f;
+    state.panelW = 540.0f;
+    state.panelH = 445.0f;
+
+    state.hideBtnX = 60.0f;
+    state.hideBtnY = 140.0f;
+    state.hideBtnW = 110.0f;
+    state.hideBtnH = 44.0f;
+
+    state.dragTarget = 0;
+    state.movedDuringDrag = false;
+    state.activeSlider = -1;
 }
 
-float hook_CalcDelayTime(void* instance) {
-    static int hitLogs = 0;
-    if (isAuthReady() && g_menu.skillDelay && hitLogs < 5) {
-        LOGI("HIT SkillManager.CalcDelayTime inst=%p", instance);
-        ++hitLogs;
-    }
-    if (orig_CalcDelayTime != nullptr) {
-        return orig_CalcDelayTime(instance);
-    }
-    return 0.0f;
-}
+void onTouchEvent(MenuState& state, int action, float x, float y) {
+    PanelLayout p = calcLayout(state);
 
-float hook_CommonCalcSkillDelayTime(void* instance) {
-    static int hitLogs = 0;
-    if (isAuthReady() && g_menu.skillDelay && hitLogs < 5) {
-        LOGI("HIT SkillManager.CommonCalculateSkillDelayTime inst=%p", instance);
-        ++hitLogs;
-    }
-    if (orig_CommonCalcSkillDelayTime != nullptr) {
-        return orig_CommonCalcSkillDelayTime(instance);
-    }
-    return 0.0f;
-}
+    if (action == 0) { // DOWN
+        state.dragTarget = 0;
+        state.movedDuringDrag = false;
+        state.activeSlider = -1;
 
-int hook_getSkillMotion(void* instance, int skillID) {
-    if (isAuthReady() && g_menu.noSkillMotion) {
-        return 0;
-    }
-    if (orig_getSkillMotion != nullptr) {
-        return orig_getSkillMotion(instance, skillID);
-    }
-    return 0;
-}
-
-int hook_getCastTime(void* instance, void* skill, int useSspd) {
-    static int hitLogs = 0;
-    if (isAuthReady() && g_menu.noCastTime) {
-        if (hitLogs < 5) {
-            LOGI("HIT getCastTime inst=%p skill=%p sspd=%d -> 0", instance, skill, useSspd);
-            ++hitLogs;
-        }
-        return 0;
-    }
-    if (orig_getCastTime != nullptr) {
-        return orig_getCastTime(instance, skill, useSspd);
-    }
-    return 0;
-}
-
-void syncWarpRequestFromMenu() {
-    if (!isAuthReady()) {
-        g_pendingWarpId.store(-1, std::memory_order_release);
-        return;
-    }
-    int currentWarp = g_menu.lastWarpId;
-    int prevSeen = g_lastSeenWarpId.load(std::memory_order_acquire);
-    if (currentWarp != -1 && currentWarp != prevSeen) {
-        g_lastSeenWarpId.store(currentWarp, std::memory_order_release);
-        g_pendingWarpId.store(currentWarp, std::memory_order_release);
-    }
-}
-
-void syncMenuStateToGame() {
-    if (!isAuthReady()) {
-        g_pendingWarpId.store(-1, std::memory_order_release);
-        g_playerIsFly.store(false, std::memory_order_release);
-        g_gmSpeedOverrideEnabled.store(false, std::memory_order_release);
-        g_monsterAttackRepeat.store(1, std::memory_order_release);
-        g_skillUseRepeat.store(1, std::memory_order_release);
-        return;
-    }
-
-    if (g_menu.walkthrough != g_prevWalkthrough) {
-        g_prevWalkthrough = g_menu.walkthrough;
-        g_playerIsFly.store(g_menu.walkthrough, std::memory_order_release);
-        void* player = resolve_player_instance();
-        if (player != nullptr) apply_player_is_fly(player, g_menu.walkthrough);
-    }
-    if (g_menu.movementSpeed != g_prevMoveSpeed) {
-        g_prevMoveSpeed = g_menu.movementSpeed;
-        g_playerGmSpeed.store(g_menu.movementSpeed, std::memory_order_release);
-        g_gmSpeedOverrideEnabled.store(g_menu.movementSpeed > 1.0f, std::memory_order_release);
-        void* player = resolve_player_instance();
-        if (player != nullptr) apply_player_gm_speed(player, g_menu.movementSpeed);
-    }
-    if (g_menu.multiAttack != g_prevMultiAttack) {
-        g_prevMultiAttack = g_menu.multiAttack;
-        int v = g_menu.multiAttack < 1 ? 1 : (g_menu.multiAttack > 100 ? 100 : g_menu.multiAttack);
-        g_monsterAttackRepeat.store(v, std::memory_order_release);
-    }
-    if (g_menu.multiSkill != g_prevMultiSkill) {
-        g_prevMultiSkill = g_menu.multiSkill;
-        int v = g_menu.multiSkill < 1 ? 1 : (g_menu.multiSkill > 5 ? 5 : g_menu.multiSkill);
-        g_skillUseRepeat.store(v, std::memory_order_release);
-    }
-
-    int warpId = g_pendingWarpId.exchange(-1, std::memory_order_acq_rel);
-    if (warpId == 0) {
-        call_set_warp(TARGET_WARP8_AREA_ID, TARGET_WARP8_X, TARGET_WARP8_Z);
-    } else if (warpId == 1) {
-        call_set_warp(TARGET_WARP9_AREA_ID, TARGET_WARP9_X, TARGET_WARP9_Z);
-    }
-}
-
-void ensureInit() {
-    if (g_inited) return;
-    g_vg = nvgCreateGLES3(NVG_ANTIALIAS | NVG_STENCIL_STROKES);
-    if (!g_vg) {
-        LOGI("nvgCreateGLES3 gagal");
-        return;
-    }
-    if (kUiFontTtfLen > 16) {
-        g_font = nvgCreateFontMem(g_vg, "ui",
-                                  const_cast<unsigned char*>(kUiFontTtf),
-                                  static_cast<int>(kUiFontTtfLen), 0);
-        LOGI("nvgCreateFontMem handle=%d len=%u", g_font, kUiFontTtfLen);
-    }
-    initDefaultMenu(g_menu);
-    g_inited = true;
-}
-
-EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
-    if (eglGetCurrentContext() != EGL_NO_CONTEXT && surface != EGL_NO_SURFACE) {
-        EGLSurface drawSurf = eglGetCurrentSurface(EGL_DRAW);
-        if (drawSurf == EGL_NO_SURFACE || drawSurf != surface) {
-            return orig_eglSwapBuffers ? orig_eglSwapBuffers(dpy, surface) : EGL_FALSE;
+        if (hitRect(x, y, state.hideBtnX, state.hideBtnY, state.hideBtnW, state.hideBtnH)) {
+            state.dragTarget = 2;
+            state.dragOffsetX = x - state.hideBtnX;
+            state.dragOffsetY = y - state.hideBtnY;
+            return;
         }
 
-        EGLint w = 0, h = 0;
-        eglQuerySurface(dpy, surface, EGL_WIDTH, &w);
-        eglQuerySurface(dpy, surface, EGL_HEIGHT, &h);
+        if (!state.visible) return;
 
-        if (w > 100 && h > 100) {
-            ensureInit();
-            syncMenuStateToGame();
+        if (hitRect(x, y, p.x, p.y, p.w, p.titleH)) {
+            state.dragTarget = 1;
+            state.dragOffsetX = x - state.panelX;
+            state.dragOffsetY = y - state.panelY;
+            return;
+        }
 
-            if (g_vg) {
-                GLint prevViewport[4] = {0};
-                GLint prevScissor[4] = {0};
-                GLint prevProgram = 0;
-                GLint prevArrayBuf = 0;
-                GLint prevElemBuf = 0;
-                GLint prevUnpackBuf = 0;
-                GLint prevVao = 0;
-                GLint prevActiveTex = 0;
-                GLint prevTex2D = 0;
-                GLint prevUnpackAlign = 4;
-                GLint prevRowLen = 0, prevSkipRows = 0, prevSkipPixels = 0;
-                GLint prevDrawFbo = 0, prevReadFbo = 0;
-                GLint prevBlendSrcRgb = 0, prevBlendDstRgb = 0;
-                GLint prevBlendSrcAlpha = 0, prevBlendDstAlpha = 0;
-                GLint prevBlendEqRgb = 0, prevBlendEqAlpha = 0;
-                GLint prevAttribEnabled[8] = {0};
-                GLboolean prevColorMask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
+        if (state.minimized) return;
 
-                glGetIntegerv(GL_VIEWPORT, prevViewport);
-                glGetIntegerv(GL_SCISSOR_BOX, prevScissor);
-                glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
-                glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevArrayBuf);
-                glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &prevElemBuf);
-                glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &prevUnpackBuf);
-                glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
-                glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActiveTex);
-                glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex2D);
-                glGetIntegerv(GL_UNPACK_ALIGNMENT, &prevUnpackAlign);
-                glGetIntegerv(GL_UNPACK_ROW_LENGTH, &prevRowLen);
-                glGetIntegerv(GL_UNPACK_SKIP_ROWS, &prevSkipRows);
-                glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &prevSkipPixels);
-                glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFbo);
-                glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevReadFbo);
-                glGetIntegerv(GL_BLEND_SRC_RGB, &prevBlendSrcRgb);
-                glGetIntegerv(GL_BLEND_DST_RGB, &prevBlendDstRgb);
-                glGetIntegerv(GL_BLEND_SRC_ALPHA, &prevBlendSrcAlpha);
-                glGetIntegerv(GL_BLEND_DST_ALPHA, &prevBlendDstAlpha);
-                glGetIntegerv(GL_BLEND_EQUATION_RGB, &prevBlendEqRgb);
-                glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &prevBlendEqAlpha);
-                glGetBooleanv(GL_COLOR_WRITEMASK, prevColorMask);
-                for (int i = 0; i < 8; ++i) {
-                    glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &prevAttribEnabled[i]);
+        if (!state.loggedIn) {
+            float boxX = p.contentX;
+            float boxY = p.y + p.titleH + 18.0f;
+            float boxW = p.contentW;
+            float fieldY = boxY + 56.0f;
+            float fieldH = 44.0f;
+            float btnY = fieldY + fieldH + 14.0f;
+            float btnH = 44.0f;
+            float gap = 10.0f;
+            float w1 = (boxW - gap * 2.0f) * 0.34f;
+            float w2 = (boxW - gap * 2.0f) * 0.24f;
+            float w3 = boxW - gap * 2.0f - w1 - w2;
+
+            if (hitRect(x, y, boxX, btnY, w1, btnH)) {
+                setKeyInput(state, kExpectedLoginKey);
+                state.authError = false;
+                std::snprintf(state.authStatus, sizeof(state.authStatus), "Key terisi, tap LOGIN");
+                return;
+            }
+            if (hitRect(x, y, boxX + w1 + gap, btnY, w2, btnH)) {
+                popKeyChar(state);
+                return;
+            }
+            if (hitRect(x, y, boxX + w1 + gap + w2 + gap, btnY, w3, btnH)) {
+                if (std::strcmp(state.keyInput, kExpectedLoginKey) == 0) {
+                    state.loggedIn = true;
+                    state.authError = false;
+                    std::snprintf(state.authStatus, sizeof(state.authStatus), "Authenticated");
+                } else {
+                    state.loggedIn = false;
+                    state.authError = true;
+                    std::snprintf(state.authStatus, sizeof(state.authStatus), "Key salah! Coba lagi");
                 }
+                return;
+            }
 
-                GLboolean blendOn = glIsEnabled(GL_BLEND);
-                GLboolean scissorOn = glIsEnabled(GL_SCISSOR_TEST);
-                GLboolean depthOn = glIsEnabled(GL_DEPTH_TEST);
-                GLboolean cullOn = glIsEnabled(GL_CULL_FACE);
-                GLboolean stencilOn = glIsEnabled(GL_STENCIL_TEST);
+            float qY = btnY + btnH + 12.0f;
+            float qH = 38.0f;
+            float qw = (boxW - gap * 3.0f) / 4.0f;
+            if (hitRect(x, y, boxX, qY, qw, qH)) {
+                setKeyInput(state, "White");
+                return;
+            }
+            if (hitRect(x, y, boxX + qw + gap, qY, qw, qH)) {
+                setKeyInput(state, "Cat");
+                return;
+            }
+            if (hitRect(x, y, boxX + (qw + gap) * 2.0f, qY, qw, qH)) {
+                setKeyInput(state, "Enshii");
+                return;
+            }
+            if (hitRect(x, y, boxX + (qw + gap) * 3.0f, qY, qw, qH)) {
+                setKeyInput(state, "");
+                state.authError = false;
+                std::snprintf(state.authStatus, sizeof(state.authStatus), "Cleared");
+                return;
+            }
+            return;
+        }
 
-                glDisable(GL_DEPTH_TEST);
-                glDisable(GL_CULL_FACE);
-                glDisable(GL_SCISSOR_TEST);
-                glEnable(GL_BLEND);
-                glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-                glViewport(0, 0, w, h);
-
-                nvgBeginFrame(g_vg, static_cast<float>(w), static_cast<float>(h), 1.0f);
-                renderMenu(g_vg, g_menu, static_cast<float>(w), static_cast<float>(h), g_font);
-                nvgEndFrame(g_vg);
-
-                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, prevDrawFbo);
-                glBindFramebuffer(GL_READ_FRAMEBUFFER, prevReadFbo);
-                glBindVertexArray(prevVao);
-                glBindBuffer(GL_ARRAY_BUFFER, prevArrayBuf);
-                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, prevElemBuf);
-                glBindBuffer(GL_PIXEL_UNPACK_BUFFER, prevUnpackBuf);
-                glUseProgram(prevProgram);
-
-                for (int i = 0; i < 8; ++i) {
-                    if (prevAttribEnabled[i]) glEnableVertexAttribArray(i);
-                    else glDisableVertexAttribArray(i);
-                }
-
-                glActiveTexture(prevActiveTex);
-                glBindTexture(GL_TEXTURE_2D, prevTex2D);
-                glPixelStorei(GL_UNPACK_ALIGNMENT, prevUnpackAlign);
-                glPixelStorei(GL_UNPACK_ROW_LENGTH, prevRowLen);
-                glPixelStorei(GL_UNPACK_SKIP_ROWS, prevSkipRows);
-                glPixelStorei(GL_UNPACK_SKIP_PIXELS, prevSkipPixels);
-
-                glBlendFuncSeparate(prevBlendSrcRgb, prevBlendDstRgb,
-                                      prevBlendSrcAlpha, prevBlendDstAlpha);
-                glBlendEquationSeparate(prevBlendEqRgb, prevBlendEqAlpha);
-
-                glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
-                glScissor(prevScissor[0], prevScissor[1], prevScissor[2], prevScissor[3]);
-                glColorMask(prevColorMask[0], prevColorMask[1], prevColorMask[2], prevColorMask[3]);
-
-                if (blendOn) glEnable(GL_BLEND); else glDisable(GL_BLEND);
-                if (scissorOn) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
-                if (depthOn) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
-                if (cullOn) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
-                if (stencilOn) glEnable(GL_STENCIL_TEST); else glDisable(GL_STENCIL_TEST);
+        // Tabs
+        for (int t = 0; t < 4; ++t) {
+            float tx = p.contentX + t * (p.tabW + p.tabGap);
+            if (hitRect(x, y, tx, p.tabY, p.tabW, p.tabH)) {
+                state.activeTab = t;
+                return;
             }
         }
+
+        if (state.activeTab == 0) {
+            for (int i = 0; i < 6; ++i) {
+                float ry = p.startY + i * (p.rowH + p.rowGap);
+                if (!hitRect(x, y, p.contentX, ry, p.contentW, p.rowH)) continue;
+
+                if (i == 0) state.skillDelay = !state.skillDelay;
+                else if (i == 1) state.itemDelay = !state.itemDelay;
+                else if (i == 2) state.noCastTime = !state.noCastTime;
+                else if (i == 3) state.walkthrough = !state.walkthrough;
+                else if (i == 4) state.noSkillMotion = !state.noSkillMotion;
+                else if (i == 5) {
+                    float tx, ty, tw, th;
+                    getSliderTrack(p, ry, tx, ty, tw, th);
+                    state.activeSlider = 0;
+                    applySliderValue(state, 0, x, tx, tw);
+                }
+                break;
+            }
+        } else if (state.activeTab == 1) {
+            float r0 = p.startY;
+            float r1 = p.startY + (p.rowH + p.rowGap);
+            float halfW = (p.contentW - 10.0f) * 0.5f;
+            if (hitRect(x, y, p.contentX, r0, halfW, p.rowH)) {
+                state.selectedWarp = 0;
+            } else if (hitRect(x, y, p.contentX + halfW + 10.0f, r0, halfW, p.rowH)) {
+                state.selectedWarp = 1;
+            } else if (hitRect(x, y, p.contentX, r1, p.contentW, p.rowH)) {
+                state.lastWarpId = state.selectedWarp;
+                std::snprintf(state.warpStatus, sizeof(state.warpStatus),
+                              state.selectedWarp == 0 ? "Queued Wind Ark" : "Queued Wind Ark Boss");
+            }
+        } else if (state.activeTab == 2) {
+            for (int i = 0; i < 4; ++i) {
+                float ry = p.startY + i * (p.rowH + p.rowGap);
+                if (!hitRect(x, y, p.contentX, ry, p.contentW, p.rowH)) continue;
+                int sliderId = i + 1;
+                float tx, ty, tw, th;
+                getSliderTrack(p, ry, tx, ty, tw, th);
+                state.activeSlider = sliderId;
+                applySliderValue(state, sliderId, x, tx, tw);
+                break;
+            }
+        }
+    } else if (action == 2) { // MOVE
+        if (state.dragTarget == 1) {
+            state.panelX = x - state.dragOffsetX;
+            state.panelY = y - state.dragOffsetY;
+            state.movedDuringDrag = true;
+        } else if (state.dragTarget == 2) {
+            state.hideBtnX = x - state.dragOffsetX;
+            state.hideBtnY = y - state.dragOffsetY;
+            state.movedDuringDrag = true;
+        } else if (state.activeSlider != -1 && state.loggedIn) {
+            float rowY = p.startY;
+            if (state.activeSlider == 0) rowY = p.startY + 5 * (p.rowH + p.rowGap);
+            else if (state.activeSlider == 1) rowY = p.startY + 0 * (p.rowH + p.rowGap);
+            else if (state.activeSlider == 2) rowY = p.startY + 1 * (p.rowH + p.rowGap);
+            else if (state.activeSlider == 3) rowY = p.startY + 2 * (p.rowH + p.rowGap);
+            else if (state.activeSlider == 4) rowY = p.startY + 3 * (p.rowH + p.rowGap);
+
+            float tx, ty, tw, th;
+            getSliderTrack(p, rowY, tx, ty, tw, th);
+            applySliderValue(state, state.activeSlider, x, tx, tw);
+        }
+    } else if (action == 1) { // UP
+        if (state.dragTarget == 2 && !state.movedDuringDrag) {
+            state.visible = !state.visible;
+        }
+        state.dragTarget = 0;
+        state.movedDuringDrag = false;
+        state.activeSlider = -1;
     }
-    return orig_eglSwapBuffers ? orig_eglSwapBuffers(dpy, surface) : EGL_FALSE;
 }
 
-void* eglHookThread(void*) {
-    while (!isLibraryLoaded("libEGL.so")) {
-        usleep(200000);
+void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, int font) {
+    (void)screenW;
+    (void)screenH;
+
+    // HIDE / MENU button
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, state.hideBtnX, state.hideBtnY, state.hideBtnW, state.hideBtnH, 6.0f);
+    nvgFillColor(vg, nvgRGBA(28, 33, 43, 235));
+    nvgFill(vg);
+    drawText(vg, font, state.hideBtnX + state.hideBtnW * 0.5f, state.hideBtnY + state.hideBtnH * 0.5f + 1.0f,
+             15.0f, nvgRGBA(236, 242, 252, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE,
+             state.visible ? "HIDE" : "MENU");
+
+    if (!state.visible) return;
+
+    PanelLayout p = calcLayout(state);
+    unsigned char alphaByte = static_cast<unsigned char>(std::clamp(state.menuAlpha, 0.35f, 1.0f) * 255.0f);
+
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, p.x, p.y, p.w, state.minimized ? p.titleH : p.h, 8.0f);
+    nvgFillColor(vg, nvgRGBA(24, 29, 38, alphaByte));
+    nvgFill(vg);
+
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, p.x, p.y, p.w, p.titleH, 8.0f);
+    nvgFillColor(vg, nvgRGBA(33, 40, 52, alphaByte));
+    nvgFill(vg);
+
+    drawText(vg, font, p.x + 14.0f, p.y + p.titleH * 0.5f + 1.0f, 15.0f,
+             nvgRGBA(235, 242, 255, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "IRUNA NANOVG MOD");
+
+    if (state.minimized) return;
+
+    if (!state.loggedIn) {
+        drawLoginView(vg, p, state, font);
+        return;
     }
-    void* eglHandle = dlopen("libEGL.so", RTLD_LAZY);
-    void* sym = eglHandle ? dlsym(eglHandle, "eglSwapBuffers")
-                          : reinterpret_cast<void*>(eglSwapBuffers);
-    if (sym) {
-        int ret = DobbyHook(sym,
-                            reinterpret_cast<void*>(hooked_eglSwapBuffers),
-                            reinterpret_cast<void**>(&orig_eglSwapBuffers));
-        LOGI("DobbyHook eglSwapBuffers ret=%d orig=%p", ret, orig_eglSwapBuffers);
+
+    const char* tabs[4] = {"Main", "Warp", "Misc", "Info"};
+    for (int t = 0; t < 4; ++t) {
+        float tx = p.contentX + t * (p.tabW + p.tabGap);
+        bool active = (state.activeTab == t);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, tx, p.tabY, p.tabW, p.tabH, 5.0f);
+        nvgFillColor(vg, active ? nvgRGBA(44, 126, 238, 255) : nvgRGBA(45, 53, 68, 235));
+        nvgFill(vg);
+        drawText(vg, font, tx + p.tabW * 0.5f, p.tabY + p.tabH * 0.5f + 1.0f, 14.0f,
+                 nvgRGBA(245, 248, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, tabs[t]);
     }
-    return nullptr;
-}
 
-void* gameHookThread(void*) {
-    while (!isLibraryLoaded(kTargetLibName)) {
-        sleep(1);
+    if (state.activeTab == 0) {
+        drawToggleRow(vg, p, 0, "Skill Delay", state.skillDelay, font);
+        drawToggleRow(vg, p, 1, "Item Delay", state.itemDelay, font);
+        drawToggleRow(vg, p, 2, "No Cast Time", state.noCastTime, font);
+        drawToggleRow(vg, p, 3, "Walkthrough", state.walkthrough, font);
+        drawToggleRow(vg, p, 4, "No Skill Motion", state.noSkillMotion, font);
+
+        char speedVal[32];
+        std::snprintf(speedVal, sizeof(speedVal), "%.1f / 10.0", state.movementSpeed);
+        drawSliderRow(vg, p, 5, "Movement Speed", speedVal, (state.movementSpeed - 1.0f) / 9.0f, font);
+    } else if (state.activeTab == 1) {
+        float r0 = p.startY;
+        float r1 = p.startY + (p.rowH + p.rowGap);
+        float halfW = (p.contentW - 10.0f) * 0.5f;
+
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, p.contentX, r0, halfW, p.rowH, 6.0f);
+        nvgFillColor(vg, state.selectedWarp == 0 ? nvgRGBA(44, 126, 238, 255) : nvgRGBA(42, 49, 63, 235));
+        nvgFill(vg);
+        drawText(vg, font, p.contentX + halfW * 0.5f, r0 + p.rowH * 0.5f + 1.0f, 14.0f,
+                 nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, "Wind Ark");
+
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, p.contentX + halfW + 10.0f, r0, halfW, p.rowH, 6.0f);
+        nvgFillColor(vg, state.selectedWarp == 1 ? nvgRGBA(44, 126, 238, 255) : nvgRGBA(42, 49, 63, 235));
+        nvgFill(vg);
+        drawText(vg, font, p.contentX + halfW + 10.0f + halfW * 0.5f, r0 + p.rowH * 0.5f + 1.0f, 14.0f,
+                 nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, "Wind Ark Boss");
+
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, p.contentX, r1, p.contentW, p.rowH, 6.0f);
+        nvgFillColor(vg, nvgRGBA(24, 158, 92, 255));
+        nvgFill(vg);
+        drawText(vg, font, p.contentX + p.contentW * 0.5f, r1 + p.rowH * 0.5f + 1.0f, 15.0f,
+                 nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, "CALL WARP");
+
+        drawText(vg, font, p.contentX, r1 + p.rowH + 24.0f, 14.0f,
+                 nvgRGBA(185, 198, 218, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, state.warpStatus);
+    } else if (state.activeTab == 2) {
+        char atkTxt[32], sklTxt[32], alpTxt[32], sclTxt[32];
+        std::snprintf(atkTxt, sizeof(atkTxt), "%dx (1-100)", state.multiAttack);
+        std::snprintf(sklTxt, sizeof(sklTxt), "%dx (hook max 5)", state.multiSkill);
+        std::snprintf(alpTxt, sizeof(alpTxt), "%d%%", static_cast<int>(state.menuAlpha * 100.0f));
+        std::snprintf(sclTxt, sizeof(sclTxt), "%.2f", state.uiScale);
+
+        drawSliderRow(vg, p, 0, "Multi Attack", atkTxt, (state.multiAttack - 1) / 99.0f, font);
+        drawSliderRow(vg, p, 1, "Multi Skill", sklTxt, (state.multiSkill - 1) / 4.0f, font);
+        drawSliderRow(vg, p, 2, "Menu Alpha", alpTxt, (state.menuAlpha - 0.35f) / 0.65f, font);
+        drawSliderRow(vg, p, 3, "UI Scale", sclTxt, (state.uiScale - 0.80f) / 0.45f, font);
+    } else {
+        drawText(vg, font, p.contentX, p.startY + 12.0f, 15.0f,
+                 nvgRGBA(232, 238, 248, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "Target: com.asobimo.iruna_en (arm64-v8a)");
+        drawText(vg, font, p.contentX, p.startY + 42.0f, 14.0f,
+                 nvgRGBA(175, 189, 210, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "Renderer: NanoVG GLES3 + DobbyHook");
+        drawText(vg, font, p.contentX, p.startY + 72.0f, 14.0f,
+                 nvgRGBA(120, 224, 165, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "Auth: Verified");
     }
-    uintptr_t base = getLibBase(kTargetLibName);
-    LOGI("libil2cpp base=%p", reinterpret_cast<void*>(base));
-
-#if defined(__aarch64__)
-    if (base) {
-        int retGetInst = DobbyHook(reinterpret_cast<void*>(base + kRvaPlayerGetInstance),
-                                   reinterpret_cast<void*>(hook_Player_get_Instance),
-                                   reinterpret_cast<void**>(&orig_Player_get_Instance));
-        LOGI("DobbyHook Player_get_Instance ret=%d", retGetInst);
-
-        int retMove = DobbyHook(reinterpret_cast<void*>(base + kRvaPlayerMove),
-                                reinterpret_cast<void*>(hook_Player_Move),
-                                reinterpret_cast<void**>(&orig_Player_Move));
-        LOGI("DobbyHook Player_Move ret=%d", retMove);
-
-        int retWarp = DobbyHook(reinterpret_cast<void*>(base + kRvaSetWarp),
-                                reinterpret_cast<void*>(hook_setWarp),
-                                reinterpret_cast<void**>(&orig_setWarp));
-        LOGI("DobbyHook setWarp ret=%d", retWarp);
-
-        int retAtk = DobbyHook(reinterpret_cast<void*>(base + kRvaMonsterToAttack),
-                               reinterpret_cast<void*>(hook_MonsterToAttack),
-                               reinterpret_cast<void**>(&orig_MonsterToAttack));
-        LOGI("DobbyHook MonsterToAttack ret=%d", retAtk);
-
-        int retSkl = DobbyHook(reinterpret_cast<void*>(base + kRvaSkillUse),
-                               reinterpret_cast<void*>(hook_SkillUse),
-                               reinterpret_cast<void**>(&orig_SkillUse));
-        LOGI("DobbyHook SkillUse ret=%d", retSkl);
-
-        int retItemDelay = DobbyHook(reinterpret_cast<void*>(base + kRvaSetItemDelay),
-                                     reinterpret_cast<void*>(hook_setItemDelay),
-                                     reinterpret_cast<void**>(&orig_setItemDelay));
-        LOGI("DobbyHook setItemDelay ret=%d", retItemDelay);
-
-        int retDelayTime = DobbyHook(reinterpret_cast<void*>(base + kRvaGetDelayTime),
-                                     reinterpret_cast<void*>(hook_getDelayTime),
-                                     reinterpret_cast<void**>(&orig_getDelayTime));
-        LOGI("DobbyHook SkillManager.getDelayTime ret=%d", retDelayTime);
-
-        int retCalcDelay = DobbyHook(reinterpret_cast<void*>(base + kRvaCalcDelayTime),
-                                     reinterpret_cast<void*>(hook_CalcDelayTime),
-                                     reinterpret_cast<void**>(&orig_CalcDelayTime));
-        LOGI("DobbyHook CalcDelayTime ret=%d", retCalcDelay);
-
-        int retCommonDelay = DobbyHook(reinterpret_cast<void*>(base + kRvaCommonCalcSkillDelayTime),
-                                       reinterpret_cast<void*>(hook_CommonCalcSkillDelayTime),
-                                       reinterpret_cast<void**>(&orig_CommonCalcSkillDelayTime));
-        LOGI("DobbyHook CommonCalculateSkillDelayTime ret=%d", retCommonDelay);
-
-        int retSkillMotion = DobbyHook(reinterpret_cast<void*>(base + kRvaGetSkillMotion),
-                                       reinterpret_cast<void*>(hook_getSkillMotion),
-                                       reinterpret_cast<void**>(&orig_getSkillMotion));
-        LOGI("DobbyHook getSkillMotion ret=%d", retSkillMotion);
-
-        int retCastTime = DobbyHook(reinterpret_cast<void*>(base + kRvaGetCastTime),
-                                    reinterpret_cast<void*>(hook_getCastTime),
-                                    reinterpret_cast<void**>(&orig_getCastTime));
-        LOGI("DobbyHook getCastTime ret=%d", retCastTime);
-    }
-#endif
-    LOGI("Game hooks done");
-    return nullptr;
-}
 }
