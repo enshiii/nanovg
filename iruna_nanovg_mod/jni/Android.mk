@@ -4,7 +4,7 @@ NVG_PATH := $(LOCAL_PATH)/../external/nanovg/src
 include $(CLEAR_VARS)
 LOCAL_MODULE := iruna_nanovg
 LOCAL_SRC_FILES := \
-    ../../external/nanovg/src/nanovg.c \
+    ../external/nanovg/src/nanovg.c \
     menu.cpp \
     render_hook.cpp
 
