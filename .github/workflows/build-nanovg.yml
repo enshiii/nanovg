@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - "jni/**"
+      - "iruna_nanovg_mod/jni/**"
       - ".github/workflows/build-nanovg.yml"
-  
+
 permissions:
   contents: read
 
@@ -17,6 +17,10 @@ jobs:
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
+
+      - name: Verify Dobby files
+        run: |
+          ls -lh external/dobby/include/dobby.h external/dobby/libraries/arm64-v8a/libdobby.a
 
       - name: Clone NanoVG
         run: |
@@ -34,7 +38,6 @@ jobs:
           echo "${NDK_DIR}" >> "${GITHUB_PATH}"
           echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "${GITHUB_ENV}"
           "${NDK_DIR}/ndk-build" --version
-
 
       - name: Build libiruna_nanovg.so (arm64-v8a)
         run: |
