@@ -52,6 +52,9 @@ void ensureInit() {
         g_font = nvgCreateFontMem(g_vg, "ui",
                                   const_cast<unsigned char*>(kUiFontTtf),
                                   static_cast<int>(kUiFontTtfLen), 0);
+        LOGI("nvgCreateFontMem handle=%d len=%u", g_font, kUiFontTtfLen);
+    } else {
+        LOGI("Font stub/kosong, len=%u", kUiFontTtfLen);
     }
     initDefaultMenu(g_menu);
     g_inited = true;
@@ -63,7 +66,7 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
         eglQuerySurface(dpy, surface, EGL_WIDTH, &w);
         eglQuerySurface(dpy, surface, EGL_HEIGHT, &h);
 
-        if (w > 100 && h > 100) { // hindari surface kecil/offscreen
+        if (w > 100 && h > 100) {
             ensureInit();
             if (g_vg) {
                 GLint prevViewport[4] = {0};
@@ -74,6 +77,9 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
                 GLint prevVao = 0;
                 GLint prevActiveTex = 0;
                 GLint prevTex2D = 0;
+                GLint prevUnpackAlign = 4;
+                GLint prevBlendSrcRgb = 0, prevBlendDstRgb = 0;
+                GLint prevBlendSrcAlpha = 0, prevBlendDstAlpha = 0;
 
                 glGetIntegerv(GL_VIEWPORT, prevViewport);
                 glGetIntegerv(GL_SCISSOR_BOX, prevScissor);
@@ -83,11 +89,17 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
                 glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
                 glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActiveTex);
                 glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex2D);
+                glGetIntegerv(GL_UNPACK_ALIGNMENT, &prevUnpackAlign);
+                glGetIntegerv(GL_BLEND_SRC_RGB, &prevBlendSrcRgb);
+                glGetIntegerv(GL_BLEND_DST_RGB, &prevBlendDstRgb);
+                glGetIntegerv(GL_BLEND_SRC_ALPHA, &prevBlendSrcAlpha);
+                glGetIntegerv(GL_BLEND_DST_ALPHA, &prevBlendDstAlpha);
 
                 GLboolean blendOn = glIsEnabled(GL_BLEND);
                 GLboolean scissorOn = glIsEnabled(GL_SCISSOR_TEST);
                 GLboolean depthOn = glIsEnabled(GL_DEPTH_TEST);
                 GLboolean cullOn = glIsEnabled(GL_CULL_FACE);
+                GLboolean stencilOn = glIsEnabled(GL_STENCIL_TEST);
 
                 glDisable(GL_DEPTH_TEST);
                 glDisable(GL_CULL_FACE);
@@ -99,7 +111,6 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
                 renderMenu(g_vg, g_menu, static_cast<float>(w), static_cast<float>(h), g_font);
                 nvgEndFrame(g_vg);
 
-                // Restore state GLES3
                 glBindVertexArray(prevVao);
                 glBindBuffer(GL_ARRAY_BUFFER, prevArrayBuf);
                 glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, prevElemBuf);
@@ -107,6 +118,10 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
 
                 glActiveTexture(prevActiveTex);
                 glBindTexture(GL_TEXTURE_2D, prevTex2D);
+                glPixelStorei(GL_UNPACK_ALIGNMENT, prevUnpackAlign);
+
+                glBlendFuncSeparate(prevBlendSrcRgb, prevBlendDstRgb,
+                                      prevBlendSrcAlpha, prevBlendDstAlpha);
 
                 glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
                 glScissor(prevScissor[0], prevScissor[1], prevScissor[2], prevScissor[3]);
@@ -115,8 +130,41 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
                 if (scissorOn) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
                 if (depthOn) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
                 if (cullOn) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
+                if (stencilOn) glEnable(GL_STENCIL_TEST); else glDisable(GL_STENCIL_TEST);
             }
         }
     }
     return orig_eglSwapBuffers ? orig_eglSwapBuffers(dpy, surface) : EGL_FALSE;
+}
+
+void* hookThread(void*) {
+    while (!isLibraryLoaded("libEGL.so")) {
+        usleep(200000);
+    }
+
+    void* eglHandle = dlopen("libEGL.so", RTLD_LAZY);
+    void* sym = eglHandle ? dlsym(eglHandle, "eglSwapBuffers")
+                          : reinterpret_cast<void*>(eglSwapBuffers);
+
+    if (sym) {
+        int ret = DobbyHook(sym,
+                            reinterpret_cast<void*>(hooked_eglSwapBuffers),
+                            reinterpret_cast<void**>(&orig_eglSwapBuffers));
+        LOGI("DobbyHook eglSwapBuffers ret=%d orig=%p", ret, orig_eglSwapBuffers);
+    } else {
+        LOGI("Gagal menemukan simbol eglSwapBuffers");
+    }
+    return nullptr;
+}
+} // namespace
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_example_mod_TouchBridge_nativeOnTouch(JNIEnv*, jclass, jint action, jfloat x, jfloat y) {
+    onTouchEvent(g_menu, action, x, y);
+}
+
+__attribute__((constructor))
+static void onLibraryLoad() {
+    pthread_t t;
+    pthread_create(&t, nullptr, hookThread, nullptr);
 }
