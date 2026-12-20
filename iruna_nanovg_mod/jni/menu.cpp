@@ -26,7 +26,6 @@ float getScale(const MenuState& state, float screenW, float screenH) {
 
 void syncButtonsAndPanel(MenuState& state, float screenW, float screenH) {
     const float s = getScale(state, screenW, screenH);
-    const float titleH = 48.0f * s;
 
     state.hideBtnW = std::max(128.0f * s, state.hideBtnW);
     state.hideBtnH = std::max(62.0f * s, state.hideBtnH);
@@ -37,7 +36,6 @@ void syncButtonsAndPanel(MenuState& state, float screenW, float screenH) {
     state.panelH = std::min(445.0f * s, std::max(280.0f * s, screenH * 0.72f));
     state.panelX = clampf(state.panelX, 8.0f * s, screenW - state.panelW - 8.0f * s);
     state.panelY = clampf(state.panelY, 8.0f * s, screenH - state.panelH - 8.0f * s);
-    (void)titleH;
 }
 
 void drawBox(NVGcontext* vg, float x, float y, float w, float h, float r, NVGcolor fill, NVGcolor stroke) {
@@ -49,6 +47,29 @@ void drawBox(NVGcontext* vg, float x, float y, float w, float h, float r, NVGcol
         nvgStrokeColor(vg, stroke);
         nvgStrokeWidth(vg, 1.5f);
         nvgStroke(vg);
+    }
+}
+
+void drawRowButton(NVGcontext* vg, float x, float y, float w, float h, float s,
+                   const char* label, const char* badge, NVGcolor badgeBg) {
+    drawBox(vg, x, y, w, h, 7.0f * s,
+            nvgRGBA(34, 41, 54, 255), nvgRGBA(76, 92, 120, 175));
+
+    nvgFontSize(vg, 15.0f * s);
+    nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+    nvgFillColor(vg, nvgRGBA(238, 244, 252, 255));
+    nvgText(vg, x + 14.0f * s, y + h * 0.5f, label, nullptr);
+
+    if (badge && badge[0] != '\0') {
+        float bw = 78.0f * s;
+        float bh = h - 14.0f * s;
+        float bx = x + w - bw - 10.0f * s;
+        float by = y + 7.0f * s;
+        drawBox(vg, bx, by, bw, bh, 5.0f * s, badgeBg, nvgRGBA(0, 0, 0, 0));
+        nvgFontSize(vg, 13.0f * s);
+        nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+        nvgFillColor(vg, nvgRGBA(248, 252, 255, 255));
+        nvgText(vg, bx + bw * 0.5f, by + bh * 0.5f, badge, nullptr);
     }
 }
 
@@ -125,15 +146,19 @@ void handleMainTouch(MenuState& state, float x, float y, float s) {
             std::snprintf(state.warpStatus, sizeof(state.warpStatus), "Warp 9 queued");
         }
     } else if (state.activeTab == 2) {
+        float y3 = rowBaseY + (rowH + rowGap) * 3;
+        float halfW = (rowW - 12.0f * s) * 0.5f;
+        float rx = rowX + halfW + 12.0f * s;
+
         if (hitRectPad(x, y, rowX, rowBaseY, rowW, rowH, 6.0f * s)) {
             state.skillDelay = !state.skillDelay;
         } else if (hitRectPad(x, y, rowX, rowBaseY + (rowH + rowGap), rowW, rowH, 6.0f * s)) {
             state.noSkillMotion = !state.noSkillMotion;
         } else if (hitRectPad(x, y, rowX, rowBaseY + (rowH + rowGap) * 2, rowW, rowH, 6.0f * s)) {
             state.noCastTime = !state.noCastTime;
-        } else if (hitRectPad(x, y, rowX, rowBaseY + (rowH + rowGap) * 3, rowW * 0.48f, rowH, 6.0f * s)) {
+        } else if (hitRectPad(x, y, rowX, y3, halfW, rowH, 6.0f * s)) {
             state.multiAttack = (state.multiAttack >= 100) ? 1 : std::min(100, state.multiAttack + 5);
-        } else if (hitRectPad(x, y, rowX + rowW * 0.52f, rowBaseY + (rowH + rowGap) * 3, rowW * 0.48f, rowH, 6.0f * s)) {
+        } else if (hitRectPad(x, y, rx, y3, halfW, rowH, 6.0f * s)) {
             state.multiSkill = (state.multiSkill >= 5) ? 1 : state.multiSkill + 1;
         }
     }
@@ -227,7 +252,7 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
     const float titlePad = 12.0f * s;
     const float dragSlop = 16.0f * s;
 
-    if (action == 0) { // ACTION_DOWN
+    if (action == 0) {
         state.dragTarget = 0;
         state.movedDuringDrag = false;
         g_downX = x;
@@ -257,7 +282,7 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
         return;
     }
 
-    if (action == 2) { // ACTION_MOVE
+    if (action == 2) {
         if (state.dragTarget == 2) {
             if (std::fabs(x - g_downX) > dragSlop || std::fabs(y - g_downY) > dragSlop) {
                 state.movedDuringDrag = true;
@@ -274,7 +299,7 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
         return;
     }
 
-    if (action == 1) { // ACTION_UP
+    if (action == 1) {
         if (state.dragTarget == 2 && !state.movedDuringDrag) {
             state.minimized = !state.minimized;
         }
@@ -298,7 +323,6 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
         nvgFontFaceId(vg, font);
     }
 
-    // Tombol floating HIDE / MENU
     const char* btnLabel = state.minimized ? "MENU" : "HIDE";
     drawBox(vg, state.hideBtnX, state.hideBtnY, state.hideBtnW, state.hideBtnH, 10.0f * s,
             nvgRGBA(24, 28, 36, alphaByte), nvgRGBA(100, 122, 156, 210));
@@ -309,7 +333,6 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
 
     if (state.minimized) return;
 
-    // Panel utama
     drawBox(vg, state.panelX, state.panelY, state.panelW, state.panelH, 12.0f * s,
             nvgRGBA(18, 21, 28, alphaByte), nvgRGBA(64, 76, 98, 210));
     drawBox(vg, state.panelX, state.panelY, state.panelW, titleH, 12.0f * s,
@@ -327,6 +350,7 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
 
     if (!state.loggedIn) {
         nvgFontSize(vg, 19.0f * s);
+        nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
         nvgFillColor(vg, nvgRGBA(240, 244, 250, 255));
         nvgText(vg, boxX, state.panelY + titleH + 28.0f * s, "LOGIN REQUIRED", nullptr);
 
@@ -384,54 +408,60 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
     const float rowX = state.panelX + 20.0f * s;
     const float rowW = state.panelW - 40.0f * s;
 
-    char buf[128];
-    nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
-    nvgFontSize(vg, 15.0f * s);
+    char buf[64];
 
     if (state.activeTab == 0) {
-        std::snprintf(buf, sizeof(buf), "Walkthrough (Fly): %s", state.walkthrough ? "ON" : "OFF");
-        drawBox(vg, rowX, rowBaseY, rowW, rowH, 7.0f * s, nvgRGBA(34, 41, 54, 255), nvgRGBA(0, 0, 0, 0));
-        nvgFillColor(vg, nvgRGBA(235, 242, 250, 255));
-        nvgText(vg, rowX + 14.0f * s, rowBaseY + rowH * 0.5f, buf, nullptr);
+        drawRowButton(vg, rowX, rowBaseY, rowW, rowH, s,
+                      "Walkthrough (Fly)",
+                      state.walkthrough ? "ON" : "OFF",
+                      state.walkthrough ? nvgRGBA(42, 148, 86, 255) : nvgRGBA(70, 78, 92, 255));
 
-        std::snprintf(buf, sizeof(buf), "Speed: %.1fx", state.movementSpeed);
-        drawBox(vg, rowX, rowBaseY + (rowH + rowGap), rowW, rowH, 7.0f * s, nvgRGBA(34, 41, 54, 255), nvgRGBA(0, 0, 0, 0));
-        nvgText(vg, rowX + 14.0f * s, rowBaseY + (rowH + rowGap) + rowH * 0.5f, buf, nullptr);
+        std::snprintf(buf, sizeof(buf), "%.1fx", state.movementSpeed);
+        drawRowButton(vg, rowX, rowBaseY + (rowH + rowGap), rowW, rowH, s,
+                      "Movement Speed",
+                      buf,
+                      (state.movementSpeed > 1.05f) ? nvgRGBA(58, 108, 198, 255) : nvgRGBA(70, 78, 92, 255));
 
-        std::snprintf(buf, sizeof(buf), "No Item Delay: %s", state.itemDelay ? "ON" : "OFF");
-        drawBox(vg, rowX, rowBaseY + (rowH + rowGap) * 2, rowW, rowH, 7.0f * s, nvgRGBA(34, 41, 54, 255), nvgRGBA(0, 0, 0, 0));
-        nvgText(vg, rowX + 14.0f * s, rowBaseY + (rowH + rowGap) * 2 + rowH * 0.5f, buf, nullptr);
+        drawRowButton(vg, rowX, rowBaseY + (rowH + rowGap) * 2, rowW, rowH, s,
+                      "No Item Delay",
+                      state.itemDelay ? "ON" : "OFF",
+                      state.itemDelay ? nvgRGBA(42, 148, 86, 255) : nvgRGBA(70, 78, 92, 255));
     } else if (state.activeTab == 1) {
-        drawBox(vg, rowX, rowBaseY, rowW, rowH, 7.0f * s, nvgRGBA(44, 88, 152, 255), nvgRGBA(0, 0, 0, 0));
-        nvgFillColor(vg, nvgRGBA(240, 246, 255, 255));
-        nvgText(vg, rowX + 14.0f * s, rowBaseY + rowH * 0.5f, "Wind Ark (Area 80000)", nullptr);
-
-        drawBox(vg, rowX, rowBaseY + (rowH + rowGap), rowW, rowH, 7.0f * s, nvgRGBA(44, 88, 152, 255), nvgRGBA(0, 0, 0, 0));
-        nvgText(vg, rowX + 14.0f * s, rowBaseY + (rowH + rowGap) + rowH * 0.5f, "Wind Ark Boss (Area 80010)", nullptr);
+        drawRowButton(vg, rowX, rowBaseY, rowW, rowH, s,
+                      "Wind Ark (Area 80000)", "WARP", nvgRGBA(44, 88, 152, 255));
+        drawRowButton(vg, rowX, rowBaseY + (rowH + rowGap), rowW, rowH, s,
+                      "Wind Ark Boss (Area 80010)", "WARP", nvgRGBA(44, 88, 152, 255));
     } else if (state.activeTab == 2) {
-        std::snprintf(buf, sizeof(buf), "No Skill Delay: %s", state.skillDelay ? "ON" : "OFF");
-        drawBox(vg, rowX, rowBaseY, rowW, rowH, 7.0f * s, nvgRGBA(34, 41, 54, 255), nvgRGBA(0, 0, 0, 0));
-        nvgFillColor(vg, nvgRGBA(235, 242, 250, 255));
-        nvgText(vg, rowX + 14.0f * s, rowBaseY + rowH * 0.5f, buf, nullptr);
+        float y3 = rowBaseY + (rowH + rowGap) * 3;
+        float halfW = (rowW - 12.0f * s) * 0.5f;
+        float rx = rowX + halfW + 12.0f * s;
 
-        std::snprintf(buf, sizeof(buf), "No Skill Motion: %s", state.noSkillMotion ? "ON" : "OFF");
-        drawBox(vg, rowX, rowBaseY + (rowH + rowGap), rowW, rowH, 7.0f * s, nvgRGBA(34, 41, 54, 255), nvgRGBA(0, 0, 0, 0));
-        nvgText(vg, rowX + 14.0f * s, rowBaseY + (rowH + rowGap) + rowH * 0.5f, buf, nullptr);
+        drawRowButton(vg, rowX, rowBaseY, rowW, rowH, s,
+                      "No Skill Delay",
+                      state.skillDelay ? "ON" : "OFF",
+                      state.skillDelay ? nvgRGBA(42, 148, 86, 255) : nvgRGBA(70, 78, 92, 255));
 
-        std::snprintf(buf, sizeof(buf), "No Cast Time: %s", state.noCastTime ? "ON" : "OFF");
-        drawBox(vg, rowX, rowBaseY + (rowH + rowGap) * 2, rowW, rowH, 7.0f * s, nvgRGBA(34, 41, 54, 255), nvgRGBA(0, 0, 0, 0));
-        nvgText(vg, rowX + 14.0f * s, rowBaseY + (rowH + rowGap) * 2 + rowH * 0.5f, buf, nullptr);
+        drawRowButton(vg, rowX, rowBaseY + (rowH + rowGap), rowW, rowH, s,
+                      "No Skill Motion",
+                      state.noSkillMotion ? "ON" : "OFF",
+                      state.noSkillMotion ? nvgRGBA(42, 148, 86, 255) : nvgRGBA(70, 78, 92, 255));
 
-        std::snprintf(buf, sizeof(buf), "Atk x%d", state.multiAttack);
-        drawBox(vg, rowX, rowBaseY + (rowH + rowGap) * 3, rowW * 0.48f, rowH, 7.0f * s, nvgRGBA(44, 56, 76, 255), nvgRGBA(0, 0, 0, 0));
-        nvgText(vg, rowX + 14.0f * s, rowBaseY + (rowH + rowGap) * 3 + rowH * 0.5f, buf, nullptr);
+        drawRowButton(vg, rowX, rowBaseY + (rowH + rowGap) * 2, rowW, rowH, s,
+                      "No Cast Time",
+                      state.noCastTime ? "ON" : "OFF",
+                      state.noCastTime ? nvgRGBA(42, 148, 86, 255) : nvgRGBA(70, 78, 92, 255));
 
-        std::snprintf(buf, sizeof(buf), "Skill x%d", state.multiSkill);
-        drawBox(vg, rowX + rowW * 0.52f, rowBaseY + (rowH + rowGap) * 3, rowW * 0.48f, rowH, 7.0f * s, nvgRGBA(44, 56, 76, 255), nvgRGBA(0, 0, 0, 0));
-        nvgText(vg, rowX + rowW * 0.52f + 14.0f * s, rowBaseY + (rowH + rowGap) * 3 + rowH * 0.5f, buf, nullptr);
+        std::snprintf(buf, sizeof(buf), "x%d", state.multiAttack);
+        drawRowButton(vg, rowX, y3, halfW, rowH, s, "Multi Atk", buf, nvgRGBA(58, 108, 198, 255));
+
+        std::snprintf(buf, sizeof(buf), "x%d", state.multiSkill);
+        drawRowButton(vg, rx, y3, halfW, rowH, s, "Multi Skill", buf, nvgRGBA(58, 108, 198, 255));
     } else {
-        drawBox(vg, rowX, rowBaseY, rowW, rowH * 2.0f, 7.0f * s, nvgRGBA(34, 41, 54, 255), nvgRGBA(0, 0, 0, 0));
-        nvgFillColor(vg, nvgRGBA(210, 220, 235, 255));
+        drawBox(vg, rowX, rowBaseY, rowW, rowH * 2.0f, 7.0f * s,
+                nvgRGBA(34, 41, 54, 255), nvgRGBA(76, 92, 120, 175));
+        nvgFontSize(vg, 15.0f * s);
+        nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+        nvgFillColor(vg, nvgRGBA(220, 230, 245, 255));
         nvgText(vg, rowX + 14.0f * s, rowBaseY + rowH * 0.65f, "Target: com.asobimo.iruna_en (arm64-v8a)", nullptr);
         nvgText(vg, rowX + 14.0f * s, rowBaseY + rowH * 1.45f, "NanoVG Overlay + TouchBridge IME", nullptr);
     }
