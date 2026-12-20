@@ -560,10 +560,30 @@ void* gameHookThread(void*) {
                                     reinterpret_cast<void**>(&orig_getCastTime));
         LOGI("DobbyHook getCastTime ret=%d", retCastTime);
     }
-    static int logCountDelay = 0;
-if (g_menu.skillDelay && logCountDelay++ < 5) {
-    LOGI("hook_getDelayTime active -> return 0.0f");
+    float hook_getDelayTime(void* instance) {
+    static int hitLogs = 0;
+    if (g_menu.skillDelay) {
+        if (hitLogs < 5) {
+            LOGI("HIT getDelayTime inst=%p -> 0.0f", instance);
+            ++hitLogs;
+        }
+        return 0.0f;
+    }
+    return orig_getDelayTime ? orig_getDelayTime(instance) : 0.0f;
 }
+
+int hook_getCastTime(void* instance, void* skill, int useSspd) {
+    static int hitLogs = 0;
+    if (g_menu.noCastTime) {
+        if (hitLogs < 5) {
+            LOGI("HIT getCastTime inst=%p skill=%p sspd=%d -> 0", instance, skill, useSspd);
+            ++hitLogs;
+        }
+        return 0;
+    }
+    return orig_getCastTime ? orig_getCastTime(instance, skill, useSspd) : 0;
+}
+
 
 #endif
     LOGI("Game hooks done");
