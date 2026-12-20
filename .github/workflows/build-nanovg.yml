@@ -6,7 +6,7 @@ on:
     paths:
       - "jni/**"
       - ".github/workflows/build-nanovg.yml"
- 
+  
 permissions:
   contents: read
 
