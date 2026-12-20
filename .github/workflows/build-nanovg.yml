@@ -31,6 +31,24 @@ jobs:
           fi
           ls -lh external/nanovg/src/nanovg.c
 
+      - name: Generate font_data.h from Roboto-Regular.ttf
+        run: |
+          FONT_PATH="iruna_nanovg_mod/jni/Roboto-Regular.ttf"
+          if [ -f "${FONT_PATH}" ]; then
+            python3 - << 'EOF'
+          font_path = "iruna_nanovg_mod/jni/Roboto-Regular.ttf"
+          data = open(font_path, "rb").read()
+          lines = ["#pragma once", "static const unsigned char kUiFontTtf[] = {"]
+          for i in range(0, len(data), 12):
+              lines.append("    " + ", ".join(f"0x{b:02x}" for b in data[i:i+12]) + ",")
+          lines += ["};", f"static const unsigned int kUiFontTtfLen = {len(data)};"]
+          open("iruna_nanovg_mod/jni/font_data.h", "w").write("\n".join(lines) + "\n")
+          print("Generated font_data.h from Roboto-Regular.ttf, bytes:", len(data))
+          EOF
+          else
+            echo "ERROR: ${FONT_PATH} tidak ditemukan"
+            exit 1
+          fi
 
       - name: Setup Android NDK r26d
         run: |
