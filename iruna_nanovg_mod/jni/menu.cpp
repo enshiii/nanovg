@@ -444,7 +444,7 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
     nvgFill(vg);
 
     drawText(vg, font, p.x + 14.0f, p.y + p.titleH * 0.5f + 1.0f, 15.0f,
-             nvgRGBA(235, 242, 255, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "IRUNA NANOVG MOD");
+             nvgRGBA(235, 242, 255, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "Enshii Mod");
 
     if (state.minimized) return;
 
@@ -501,7 +501,11 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
         drawText(vg, font, p.contentX + p.contentW * 0.5f, r1 + p.rowH * 0.5f + 1.0f, 15.0f,
                  nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, "CALL WARP");
 
-        drawText(vg, font, p.contentX, r1 + p.rowH + 24.0f, 14.0f,
+        drawText(vg, font, p.contentX, r1 + p.rowH + 20.0f, 12.5f,
+                 nvgRGBA(236, 198, 102, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE,
+                 "*Use Item Teleport First/Just Guild Tele");
+
+        drawText(vg, font, p.contentX, r1 + p.rowH + 42.0f, 14.0f,
                  nvgRGBA(185, 198, 218, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, state.warpStatus);
     } else if (state.activeTab == 2) {
         char atkTxt[32], sklTxt[32], alpTxt[32], sclTxt[32];
