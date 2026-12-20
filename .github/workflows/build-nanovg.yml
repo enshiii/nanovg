@@ -25,7 +25,7 @@ jobs:
             git clone --depth 1 https://github.com/memononen/nanovg.git external/nanovg
           fi
 
-            - name: Setup Android NDK r26d
+      - name: Setup Android NDK r26d
         run: |
           NDK_ZIP="android-ndk-r26d-linux.zip"
           curl -fsSL "https://dl.google.com/android/repository/${NDK_ZIP}" -o "${NDK_ZIP}"
