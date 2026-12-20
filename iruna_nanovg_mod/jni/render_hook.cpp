@@ -3,16 +3,12 @@
 #include <jni.h>
 #include <pthread.h>
 #include <dlfcn.h>
-#include <sys/mman.h>
 #include <unistd.h>
 #include <atomic>
-#include <cctype>
-#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <vector>
 #include <android/log.h>
 
 #include "nanovg.h"
@@ -38,19 +34,17 @@ constexpr int32_t TARGET_WARP9_AREA_ID = 80010;
 constexpr int32_t TARGET_WARP9_X       = 5000;
 constexpr int32_t TARGET_WARP9_Z       = 5000;
 
-constexpr const char* kRvaItemDelay     = "0x21AC938";
-constexpr const char* kHexItemDelayRet  = "C0 03 5F D6";
-
-constexpr const char* kRvaNoCastTime    = "0x249394C";
-constexpr const char* kRvaNoSkillDelay  = "0x24950F4";
-constexpr const char* kRvaNoSkillMotion = "0x24B5150";
-constexpr const char* kHexRetZero       = "00 00 80 52 C0 03 5F D6";
-
+// RVA libil2cpp.so (arm64-v8a)
 constexpr uintptr_t kRvaPlayerGetInstance = 0x21B6B58;
 constexpr uintptr_t kRvaPlayerMove        = 0x21CD930;
 constexpr uintptr_t kRvaSetWarp           = 0x28D42C4;
 constexpr uintptr_t kRvaMonsterToAttack   = 0x208CB84;
 constexpr uintptr_t kRvaSkillUse          = 0x208CBFC;
+
+constexpr uintptr_t kRvaSetItemDelay      = 0x21AC938; // public void setItemDelay(int type)
+constexpr uintptr_t kRvaGetDelayTime      = 0x2323EF8; // public float getDelayTime()
+constexpr uintptr_t kRvaGetSkillMotion    = 0x24B5150; // public int getSkillMotion(int skillID)
+constexpr uintptr_t kRvaGetCastTime       = 0x249394C; // dari Main (1).cpp; cek dump.cs bila berubah
 
 NVGcontext* g_vg = nullptr;
 int g_font = -1;
@@ -70,20 +64,7 @@ std::atomic<bool> g_warpJustExecuted{false};
 std::atomic<int> g_monsterAttackRepeat{1};
 std::atomic<int> g_skillUseRepeat{1};
 
-struct PatchBackup {
-    uintptr_t addr = 0;
-    std::vector<uint8_t> origBytes;
-    bool applied = false;
-};
-
-PatchBackup g_patchItemDelay;
-PatchBackup g_patchNoSkillDelay;
-PatchBackup g_patchNoSkillMotion;
-
-bool g_prevSkillDelay = false;
-bool g_prevItemDelay = false;
 bool g_prevWalkthrough = false;
-bool g_prevNoSkillMotion = false;
 float g_prevMoveSpeed = -1.0f;
 int g_prevMultiAttack = -1;
 int g_prevMultiSkill = -1;
@@ -96,6 +77,11 @@ void (*orig_Player_Move)(void* instance) = nullptr;
 void (*orig_setWarp)(void* instance, int areaID, int warpX, int warpZ) = nullptr;
 void (*orig_MonsterToAttack)(void* instance, int monsterID, int skillID) = nullptr;
 void (*orig_SkillUse)(void* instance, int16_t skillID, int8_t skillLv, int32_t targetUUID, int8_t targetKind) = nullptr;
+
+void (*orig_setItemDelay)(void* instance, int type) = nullptr;
+float (*orig_getDelayTime)(void* instance) = nullptr;
+int (*orig_getSkillMotion)(void* instance, int skillID) = nullptr;
+int (*orig_getCastTime)(void* instance, void* skill, int useSspd) = nullptr;
 
 bool isLibraryLoaded(const char* name) {
     FILE* fp = std::fopen("/proc/self/maps", "r");
@@ -140,83 +126,6 @@ bool is_valid_ptr(void* instance, uintptr_t& outAddr) {
     (void)instance;
     (void)outAddr;
     return false;
-#endif
-}
-
-bool parseHexBytes(const char* hexStr, std::vector<uint8_t>& out) {
-    out.clear();
-    const char* p = hexStr;
-    while (*p) {
-        while (*p && std::isspace(static_cast<unsigned char>(*p))) ++p;
-        if (!*p) break;
-        char buf[3] = {p[0], p[1], '\0'};
-        if (!buf[1]) return false;
-        out.push_back(static_cast<uint8_t>(std::strtoul(buf, nullptr, 16)));
-        p += 2;
-    }
-    return !out.empty();
-}
-
-bool writeMemory(uintptr_t addr, const uint8_t* data, size_t len) {
-#if defined(__aarch64__)
-    long pageSize = sysconf(_SC_PAGESIZE);
-    uintptr_t pageStart = addr & ~(static_cast<uintptr_t>(pageSize) - 1);
-    uintptr_t pageEnd = (addr + len + pageSize - 1) & ~(static_cast<uintptr_t>(pageSize) - 1);
-    size_t protLen = pageEnd - pageStart;
-
-    if (mprotect(reinterpret_cast<void*>(pageStart), protLen, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
-        LOGI("mprotect RWX gagal addr=0x%llx errno=%d (%s)",
-             static_cast<unsigned long long>(addr), errno, std::strerror(errno));
-        return false;
-    }
-    std::memcpy(reinterpret_cast<void*>(addr), data, len);
-    __builtin___clear_cache(reinterpret_cast<char*>(pageStart), reinterpret_cast<char*>(pageEnd));
-    mprotect(reinterpret_cast<void*>(pageStart), protLen, PROT_READ | PROT_EXEC);
-    return true;
-#else
-    (void)addr;
-    (void)data;
-    (void)len;
-    return false;
-#endif
-}
-
-void applyPatchSwitch(PatchBackup& backup, const char* tag, const char* rvaStr, const char* hexBytes, bool enable) {
-#if defined(__aarch64__)
-    uintptr_t base = getLibBase(kTargetLibName);
-    if (!base) {
-        LOGI("PATCH %s skip: base null", tag);
-        return;
-    }
-
-    uintptr_t rva = static_cast<uintptr_t>(std::strtoull(rvaStr, nullptr, 16));
-    uintptr_t addr = base + rva;
-
-    std::vector<uint8_t> patchBytes;
-    if (!parseHexBytes(hexBytes, patchBytes)) return;
-
-    if (enable) {
-        if (!backup.applied) {
-            backup.addr = addr;
-            backup.origBytes.assign(reinterpret_cast<uint8_t*>(addr),
-                                    reinterpret_cast<uint8_t*>(addr) + patchBytes.size());
-            if (writeMemory(addr, patchBytes.data(), patchBytes.size())) {
-                backup.applied = true;
-                LOGI("PATCH %s ON rva=%s addr=0x%llx", tag, rvaStr, static_cast<unsigned long long>(addr));
-            }
-        }
-    } else if (backup.applied && backup.addr == addr && !backup.origBytes.empty()) {
-        if (writeMemory(backup.addr, backup.origBytes.data(), backup.origBytes.size())) {
-            backup.applied = false;
-            LOGI("PATCH %s OFF rva=%s addr=0x%llx", tag, rvaStr, static_cast<unsigned long long>(addr));
-        }
-    }
-#else
-    (void)backup;
-    (void)tag;
-    (void)rvaStr;
-    (void)hexBytes;
-    (void)enable;
 #endif
 }
 
@@ -367,6 +276,45 @@ void hook_SkillUse(void* instance, int16_t skillID, int8_t skillLv, int32_t targ
     inCall = false;
 }
 
+void hook_setItemDelay(void* instance, int type) {
+    if (g_menu.itemDelay) {
+        return;
+    }
+    if (orig_setItemDelay != nullptr) {
+        orig_setItemDelay(instance, type);
+    }
+}
+
+float hook_getDelayTime(void* instance) {
+    if (g_menu.skillDelay) {
+        return 0.0f;
+    }
+    if (orig_getDelayTime != nullptr) {
+        return orig_getDelayTime(instance);
+    }
+    return 0.0f;
+}
+
+int hook_getSkillMotion(void* instance, int skillID) {
+    if (g_menu.noSkillMotion) {
+        return 0;
+    }
+    if (orig_getSkillMotion != nullptr) {
+        return orig_getSkillMotion(instance, skillID);
+    }
+    return 0;
+}
+
+int hook_getCastTime(void* instance, void* skill, int useSspd) {
+    if (g_menu.noCastTime) {
+        return 0;
+    }
+    if (orig_getCastTime != nullptr) {
+        return orig_getCastTime(instance, skill, useSspd);
+    }
+    return 0;
+}
+
 void syncWarpRequestFromMenu() {
     int currentWarp = g_menu.lastWarpId;
     int prevSeen = g_lastSeenWarpId.load(std::memory_order_acquire);
@@ -377,18 +325,6 @@ void syncWarpRequestFromMenu() {
 }
 
 void syncMenuStateToGame() {
-    if (g_menu.skillDelay != g_prevSkillDelay) {
-        g_prevSkillDelay = g_menu.skillDelay;
-        applyPatchSwitch(g_patchNoSkillDelay, "NoSkillDelay", kRvaNoSkillDelay, kHexRetZero, g_menu.skillDelay);
-    }
-    if (g_menu.itemDelay != g_prevItemDelay) {
-        g_prevItemDelay = g_menu.itemDelay;
-        applyPatchSwitch(g_patchItemDelay, "ItemDelay", kRvaItemDelay, kHexItemDelayRet, g_menu.itemDelay);
-    }
-    if (g_menu.noSkillMotion != g_prevNoSkillMotion) {
-        g_prevNoSkillMotion = g_menu.noSkillMotion;
-        applyPatchSwitch(g_patchNoSkillMotion, "NoSkillMotion", kRvaNoSkillMotion, kHexRetZero, g_menu.noSkillMotion);
-    }
     if (g_menu.walkthrough != g_prevWalkthrough) {
         g_prevWalkthrough = g_menu.walkthrough;
         g_playerIsFly.store(g_menu.walkthrough, std::memory_order_release);
@@ -603,6 +539,26 @@ void* gameHookThread(void*) {
                                reinterpret_cast<void*>(hook_SkillUse),
                                reinterpret_cast<void**>(&orig_SkillUse));
         LOGI("DobbyHook SkillUse ret=%d", retSkl);
+
+        int retItemDelay = DobbyHook(reinterpret_cast<void*>(base + kRvaSetItemDelay),
+                                     reinterpret_cast<void*>(hook_setItemDelay),
+                                     reinterpret_cast<void**>(&orig_setItemDelay));
+        LOGI("DobbyHook setItemDelay ret=%d", retItemDelay);
+
+        int retDelayTime = DobbyHook(reinterpret_cast<void*>(base + kRvaGetDelayTime),
+                                     reinterpret_cast<void*>(hook_getDelayTime),
+                                     reinterpret_cast<void**>(&orig_getDelayTime));
+        LOGI("DobbyHook getDelayTime ret=%d", retDelayTime);
+
+        int retSkillMotion = DobbyHook(reinterpret_cast<void*>(base + kRvaGetSkillMotion),
+                                       reinterpret_cast<void*>(hook_getSkillMotion),
+                                       reinterpret_cast<void**>(&orig_getSkillMotion));
+        LOGI("DobbyHook getSkillMotion ret=%d", retSkillMotion);
+
+        int retCastTime = DobbyHook(reinterpret_cast<void*>(base + kRvaGetCastTime),
+                                    reinterpret_cast<void*>(hook_getCastTime),
+                                    reinterpret_cast<void**>(&orig_getCastTime));
+        LOGI("DobbyHook getCastTime ret=%d", retCastTime);
     }
 #endif
     LOGI("Game hooks done");
