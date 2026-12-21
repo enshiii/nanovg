@@ -58,21 +58,16 @@ constexpr uintptr_t kRvaBattleLogMonsterDead      = 0x231D254; // Graphic.DebugD
 constexpr uintptr_t kRvaDebugDrawMonsterDead      = 0x231D234; // Graphic.DebugDraw$$MonsterDead
 constexpr uintptr_t kRvaSetExceptionalMapDrawPos  = 0x25214A8; // Connection.ConnectionVar$$SetExceptionalAdjustMapDrawPosition
 
-// Read-only Area ID probes (hasil script.json)
+// Read-only Area ID probes (dinonaktifkan karena sempat crash saat pindah map)
 constexpr uintptr_t kRvaAreaMgrGetAreaID          = 0x28A84D4; // Area.AreaManager$$getAreaID
 constexpr uintptr_t kRvaAreaMgrGetPartyRetAreaID  = 0x28B112C; // Area.AreaManager$$getPartyOnlyAreaRetAreaID
 constexpr uintptr_t kRvaPartyAreaInfoGetAreaID    = 0x28BAD98; // Area.PartyOnlyAreaInfo$$getAreaID
 constexpr uintptr_t kRvaIslandAreaMgrGetAreaID    = 0x22029BC; // Island.IslandAreaManager$$getAreaID
 
-// Party / area transition probes (log-only)
-constexpr uintptr_t kRvaChangePartyOnlyArea = 0x208DB24; // ClientSocket$$ChangePartyOnlyArea
-constexpr uintptr_t kRvaCreatePartyOnlyArea = 0x208DC3C; // ClientSocket$$CreatePartyOnlyArea
-constexpr uintptr_t kRvaReturnToSavePoint   = 0x28B0C70; // AreaManager$$ReturnToSavePoint
-
-void (*orig_ChangePartyOnlyArea)(void* instance) = nullptr;
-void (*orig_CreatePartyOnlyArea)(void* instance) = nullptr;
-void (*orig_ReturnToSavePoint)(void* instance) = nullptr;
-
+// Opsi probe cadangan (log-only)
+constexpr uintptr_t kRvaClientOnlyChangeArea        = 0x210DDF4; // NativeConnection$$clientOnlyChangeArea
+constexpr uintptr_t kRvaRequestPartyOnlyAreaReturnID  = 0x208DD5C; // ClientSocket$$RequestPartyOnlyAreaReturnID
+constexpr uintptr_t kRvaWarpProcess                  = 0x28D4898; // ScriptManager$$WarpProcess
 
 NVGcontext* g_vg = nullptr;
 int g_font = -1;
@@ -133,6 +128,10 @@ int32_t (*orig_AreaMgr_getAreaID)(void* instance) = nullptr;
 int32_t (*orig_AreaMgr_getPartyRetAreaID)(void* instance) = nullptr;
 int32_t (*orig_PartyAreaInfo_getAreaID)(void* instance) = nullptr;
 int32_t (*orig_IslandAreaMgr_getAreaID)(void* instance) = nullptr;
+
+void (*orig_ClientOnlyChangeArea)(void* instance) = nullptr;
+void (*orig_RequestPartyOnlyAreaReturnID)(void* instance) = nullptr;
+void (*orig_WarpProcess)(void* instance) = nullptr;
 
 uint64_t nowMonotonicMs() {
     struct timespec ts{};
@@ -298,40 +297,19 @@ bool call_set_warp(int32_t areaID, int32_t warpX, int32_t warpZ) {
 #endif
 }
 
-int32_t hook_AreaMgr_getAreaID(void* instance) {
-    int32_t areaId = orig_AreaMgr_getAreaID ? orig_AreaMgr_getAreaID(instance) : -1;
-    int32_t prev = g_lastAreaMgrId.exchange(areaId, std::memory_order_acq_rel);
-    if (areaId != prev) {
-        LOGI("AREA_PROBE AreaManager.getAreaID inst=%p %d -> %d", instance, prev, areaId);
-    }
-    return areaId;
+void hook_ClientOnlyChangeArea(void* instance) {
+    LOGI("PROBE clientOnlyChangeArea inst=%p", instance);
+    if (orig_ClientOnlyChangeArea) orig_ClientOnlyChangeArea(instance);
 }
 
-int32_t hook_AreaMgr_getPartyRetAreaID(void* instance) {
-    int32_t areaId = orig_AreaMgr_getPartyRetAreaID ? orig_AreaMgr_getPartyRetAreaID(instance) : -1;
-    int32_t prev = g_lastPartyRetAreaId.exchange(areaId, std::memory_order_acq_rel);
-    if (areaId != prev) {
-        LOGI("AREA_PROBE AreaManager.getPartyOnlyAreaRetAreaID inst=%p %d -> %d", instance, prev, areaId);
-    }
-    return areaId;
+void hook_RequestPartyOnlyAreaReturnID(void* instance) {
+    LOGI("PROBE RequestPartyOnlyAreaReturnID inst=%p", instance);
+    if (orig_RequestPartyOnlyAreaReturnID) orig_RequestPartyOnlyAreaReturnID(instance);
 }
 
-int32_t hook_PartyAreaInfo_getAreaID(void* instance) {
-    int32_t areaId = orig_PartyAreaInfo_getAreaID ? orig_PartyAreaInfo_getAreaID(instance) : -1;
-    int32_t prev = g_lastPartyInfoAreaId.exchange(areaId, std::memory_order_acq_rel);
-    if (areaId != prev) {
-        LOGI("AREA_PROBE PartyOnlyAreaInfo.getAreaID inst=%p %d -> %d", instance, prev, areaId);
-    }
-    return areaId;
-}
-
-int32_t hook_IslandAreaMgr_getAreaID(void* instance) {
-    int32_t areaId = orig_IslandAreaMgr_getAreaID ? orig_IslandAreaMgr_getAreaID(instance) : -1;
-    int32_t prev = g_lastIslandAreaId.exchange(areaId, std::memory_order_acq_rel);
-    if (areaId != prev) {
-        LOGI("AREA_PROBE IslandAreaManager.getAreaID inst=%p %d -> %d", instance, prev, areaId);
-    }
-    return areaId;
+void hook_WarpProcess(void* instance) {
+    LOGI("PROBE WarpProcess inst=%p", instance);
+    if (orig_WarpProcess) orig_WarpProcess(instance);
 }
 
 void hook_MonsterDeadPush(void* instance) {
@@ -452,22 +430,6 @@ float hook_CommonCalcSkillDelayTime(void* instance) {
     }
     return 0.0f;
 }
-
-void hook_ChangePartyOnlyArea(void* instance) {
-    LOGI("PROBE ChangePartyOnlyArea inst=%p", instance);
-    if (orig_ChangePartyOnlyArea) orig_ChangePartyOnlyArea(instance);
-}
-
-void hook_CreatePartyOnlyArea(void* instance) {
-    LOGI("PROBE CreatePartyOnlyArea inst=%p", instance);
-    if (orig_CreatePartyOnlyArea) orig_CreatePartyOnlyArea(instance);
-}
-
-void hook_ReturnToSavePoint(void* instance) {
-    LOGI("PROBE ReturnToSavePoint inst=%p", instance);
-    if (orig_ReturnToSavePoint) orig_ReturnToSavePoint(instance);
-}
-
 
 int hook_getSkillMotion(void* instance, int skillID) {
     if (g_menu.noSkillMotion) {
@@ -793,41 +755,21 @@ void* gameHookThread(void*) {
                                    reinterpret_cast<void**>(&orig_SetExceptionalMapDrawPos));
         LOGI("DobbyHook SetExceptionalAdjustMapDrawPosition ret=%d", retMapDraw);
 
-        /*int retAreaMgr = DobbyHook(reinterpret_cast<void*>(base + kRvaAreaMgrGetAreaID),
-                                   reinterpret_cast<void*>(hook_AreaMgr_getAreaID),
-                                   reinterpret_cast<void**>(&orig_AreaMgr_getAreaID));
-        LOGI("DobbyHook AreaManager.getAreaID ret=%d", retAreaMgr);
+        // Opsi probe cadangan (log-only)
+        int retClientChange = DobbyHook(reinterpret_cast<void*>(base + kRvaClientOnlyChangeArea),
+                                        reinterpret_cast<void*>(hook_ClientOnlyChangeArea),
+                                        reinterpret_cast<void**>(&orig_ClientOnlyChangeArea));
+        LOGI("DobbyHook clientOnlyChangeArea ret=%d", retClientChange);
 
-        int retPartyRet = DobbyHook(reinterpret_cast<void*>(base + kRvaAreaMgrGetPartyRetAreaID),
-                                    reinterpret_cast<void*>(hook_AreaMgr_getPartyRetAreaID),
-                                    reinterpret_cast<void**>(&orig_AreaMgr_getPartyRetAreaID));
-        LOGI("DobbyHook AreaManager.getPartyOnlyAreaRetAreaID ret=%d", retPartyRet);
+        int retReqPartyRet = DobbyHook(reinterpret_cast<void*>(base + kRvaRequestPartyOnlyAreaReturnID),
+                                       reinterpret_cast<void*>(hook_RequestPartyOnlyAreaReturnID),
+                                       reinterpret_cast<void**>(&orig_RequestPartyOnlyAreaReturnID));
+        LOGI("DobbyHook RequestPartyOnlyAreaReturnID ret=%d", retReqPartyRet);
 
-        int retPartyInfo = DobbyHook(reinterpret_cast<void*>(base + kRvaPartyAreaInfoGetAreaID),
-                                     reinterpret_cast<void*>(hook_PartyAreaInfo_getAreaID),
-                                     reinterpret_cast<void**>(&orig_PartyAreaInfo_getAreaID));
-        LOGI("DobbyHook PartyOnlyAreaInfo.getAreaID ret=%d", retPartyInfo);
-
-        int retIslandArea = DobbyHook(reinterpret_cast<void*>(base + kRvaIslandAreaMgrGetAreaID),
-                                      reinterpret_cast<void*>(hook_IslandAreaMgr_getAreaID),
-                                      reinterpret_cast<void**>(&orig_IslandAreaMgr_getAreaID));
-        LOGI("DobbyHook IslandAreaManager.getAreaID ret=%d", retIslandArea);
-        */
-                int retChangeParty = DobbyHook(reinterpret_cast<void*>(base + kRvaChangePartyOnlyArea),
-                                       reinterpret_cast<void*>(hook_ChangePartyOnlyArea),
-                                       reinterpret_cast<void**>(&orig_ChangePartyOnlyArea));
-        LOGI("DobbyHook ChangePartyOnlyArea ret=%d", retChangeParty);
-
-        int retCreateParty = DobbyHook(reinterpret_cast<void*>(base + kRvaCreatePartyOnlyArea),
-                                       reinterpret_cast<void*>(hook_CreatePartyOnlyArea),
-                                       reinterpret_cast<void**>(&orig_CreatePartyOnlyArea));
-        LOGI("DobbyHook CreatePartyOnlyArea ret=%d", retCreateParty);
-
-        int retReturnSave = DobbyHook(reinterpret_cast<void*>(base + kRvaReturnToSavePoint),
-                                      reinterpret_cast<void*>(hook_ReturnToSavePoint),
-                                      reinterpret_cast<void**>(&orig_ReturnToSavePoint));
-        LOGI("DobbyHook ReturnToSavePoint ret=%d", retReturnSave);
-        
+        int retWarpProc = DobbyHook(reinterpret_cast<void*>(base + kRvaWarpProcess),
+                                    reinterpret_cast<void*>(hook_WarpProcess),
+                                    reinterpret_cast<void**>(&orig_WarpProcess));
+        LOGI("DobbyHook WarpProcess ret=%d", retWarpProc);
     }
 #endif
     LOGI("Game hooks done");
