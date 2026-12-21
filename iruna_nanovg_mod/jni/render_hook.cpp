@@ -4,6 +4,7 @@
 #include <pthread.h>
 #include <dlfcn.h>
 #include <unistd.h>
+#include <time.h>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -48,6 +49,11 @@ constexpr uintptr_t kRvaCommonCalcSkillDelayTime  = 0x24961C0; // SkillManager$$
 constexpr uintptr_t kRvaGetSkillMotion            = 0x24B5150; // SkillManager$$getSkillMotion
 constexpr uintptr_t kRvaGetCastTime               = 0x249394C; // SkillManager$$getCastTime
 
+constexpr uintptr_t kRvaAreaSetAreaID             = 0x028B111C;
+constexpr uintptr_t kRvaAreaIsBattleField         = 0x028B0574;
+constexpr uintptr_t kRvaAreaIsNormalField         = 0x028B0408;
+constexpr uintptr_t kRvaBattleLogEndBattle        = 0x023202F8; // 36828984
+
 NVGcontext* g_vg = nullptr;
 int g_font = -1;
 bool g_inited = false;
@@ -86,6 +92,20 @@ float (*orig_CalcDelayTime)(void* instance) = nullptr;
 float (*orig_CommonCalcSkillDelayTime)(void* instance) = nullptr;
 int (*orig_getSkillMotion)(void* instance, int skillID) = nullptr;
 int (*orig_getCastTime)(void* instance, void* skill, int useSspd) = nullptr;
+
+void (*orig_Area_setAreaID)(void* instance, int32_t areaID) = nullptr;
+bool (*orig_Area_isBattleField)(void* instance) = nullptr;
+bool (*orig_Area_isNormalField)(void* instance) = nullptr;
+void (*orig_BattleLog_EndBattle)(void* instance) = nullptr;
+
+std::atomic<bool> g_bossLoopEnabled{false};
+std::atomic<bool> g_seenBossField{false};
+std::atomic<bool> g_bossLoopPending{false};
+std::atomic<int32_t> g_lastAreaId{0};
+std::atomic<int32_t> g_bossLoopAreaId{TARGET_WARP9_AREA_ID};
+std::atomic<int32_t> g_bossLoopX{TARGET_WARP9_X};
+std::atomic<int32_t> g_bossLoopZ{TARGET_WARP9_Z};
+std::atomic<uint64_t> g_bossLoopNextMs{0};
 
 bool isLibraryLoaded(const char* name) {
     FILE* fp = std::fopen("/proc/self/maps", "r");
@@ -242,6 +262,71 @@ bool call_set_warp(int32_t areaID, int32_t warpX, int32_t warpZ) {
     (void)warpZ;
     return false;
 #endif
+}
+
+uint64_t bossLoopNowMs() {
+    struct timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000ULL +
+           static_cast<uint64_t>(ts.tv_nsec) / 1000000ULL;
+}
+
+void hook_Area_setAreaID(void* instance, int32_t areaID) {
+    int32_t prev = g_lastAreaId.exchange(areaID, std::memory_order_acq_rel);
+    LOGI("Area.setAreaID prev=%d -> cur=%d", prev, areaID);
+
+    if (areaID == TARGET_WARP8_AREA_ID || areaID == TARGET_WARP9_AREA_ID) {
+        g_seenBossField.store(true, std::memory_order_release);
+        g_bossLoopAreaId.store(areaID, std::memory_order_release);
+        g_bossLoopX.store(5000, std::memory_order_release);
+        g_bossLoopZ.store(5000, std::memory_order_release);
+    } else if (g_bossLoopEnabled.load(std::memory_order_acquire) &&
+               g_seenBossField.load(std::memory_order_acquire)) {
+        g_seenBossField.store(false, std::memory_order_release);
+        g_bossLoopPending.store(true, std::memory_order_release);
+        g_bossLoopNextMs.store(bossLoopNowMs() + 2200ULL, std::memory_order_release);
+        LOGI("BossLoop armed after exit areaID=%d", areaID);
+    }
+
+    if (orig_Area_setAreaID) orig_Area_setAreaID(instance, areaID);
+}
+
+bool hook_Area_isBattleField(void* instance) {
+    bool res = orig_Area_isBattleField ? orig_Area_isBattleField(instance) : false;
+    if (res) g_seenBossField.store(true, std::memory_order_release);
+    return res;
+}
+
+bool hook_Area_isNormalField(void* instance) {
+    bool res = orig_Area_isNormalField ? orig_Area_isNormalField(instance) : false;
+    if (res && g_bossLoopEnabled.load(std::memory_order_acquire) &&
+        g_seenBossField.load(std::memory_order_acquire)) {
+        g_seenBossField.store(false, std::memory_order_release);
+        g_bossLoopPending.store(true, std::memory_order_release);
+        g_bossLoopNextMs.store(bossLoopNowMs() + 2200ULL, std::memory_order_release);
+        LOGI("BossLoop armed from isNormalField");
+    }
+    return res;
+}
+
+void hook_BattleLog_EndBattle(void* instance) {
+    LOGI("BattleLog.EndBattle hit inst=%p", instance);
+    if (orig_BattleLog_EndBattle) orig_BattleLog_EndBattle(instance);
+}
+
+void tick_boss_loop() {
+    if (!g_bossLoopEnabled.load(std::memory_order_acquire)) {
+        g_bossLoopPending.store(false, std::memory_order_release);
+        return;
+    }
+    if (!g_bossLoopPending.load(std::memory_order_acquire)) return;
+    if (bossLoopNowMs() < g_bossLoopNextMs.load(std::memory_order_acquire)) return;
+
+    g_bossLoopPending.store(false, std::memory_order_release);
+    g_bossLoopNextMs.store(bossLoopNowMs() + 5000ULL, std::memory_order_release);
+    call_set_warp(g_bossLoopAreaId.load(std::memory_order_acquire),
+                  g_bossLoopX.load(std::memory_order_acquire),
+                  g_bossLoopZ.load(std::memory_order_acquire));
 }
 
 void hook_MonsterToAttack(void* instance, int monsterID, int skillID) {
@@ -426,6 +511,7 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
         if (w > 100 && h > 100) {
             ensureInit();
             syncMenuStateToGame();
+            tick_boss_loop();
 
             if (g_vg) {
                 GLint prevViewport[4] = {0};
@@ -607,6 +693,26 @@ void* gameHookThread(void*) {
                                     reinterpret_cast<void*>(hook_getCastTime),
                                     reinterpret_cast<void**>(&orig_getCastTime));
         LOGI("DobbyHook getCastTime ret=%d", retCastTime);
+
+        int retSetAreaId = DobbyHook(reinterpret_cast<void*>(base + kRvaAreaSetAreaID),
+                                     reinterpret_cast<void*>(hook_Area_setAreaID),
+                                     reinterpret_cast<void**>(&orig_Area_setAreaID));
+        LOGI("DobbyHook Area.setAreaID ret=%d", retSetAreaId);
+
+        int retIsBattle = DobbyHook(reinterpret_cast<void*>(base + kRvaAreaIsBattleField),
+                                    reinterpret_cast<void*>(hook_Area_isBattleField),
+                                    reinterpret_cast<void**>(&orig_Area_isBattleField));
+        LOGI("DobbyHook Area.isBattleField ret=%d", retIsBattle);
+
+        int retIsNormal = DobbyHook(reinterpret_cast<void*>(base + kRvaAreaIsNormalField),
+                                    reinterpret_cast<void*>(hook_Area_isNormalField),
+                                    reinterpret_cast<void**>(&orig_Area_isNormalField));
+        LOGI("DobbyHook Area.isNormalField ret=%d", retIsNormal);
+
+        int retEndBattle = DobbyHook(reinterpret_cast<void*>(base + kRvaBattleLogEndBattle),
+                                     reinterpret_cast<void*>(hook_BattleLog_EndBattle),
+                                     reinterpret_cast<void**>(&orig_BattleLog_EndBattle));
+        LOGI("DobbyHook BattleLog.EndBattle ret=%d", retEndBattle);
     }
 #endif
     LOGI("Game hooks done");
