@@ -49,10 +49,13 @@ constexpr uintptr_t kRvaCommonCalcSkillDelayTime  = 0x24961C0; // SkillManager$$
 constexpr uintptr_t kRvaGetSkillMotion            = 0x24B5150; // SkillManager$$getSkillMotion
 constexpr uintptr_t kRvaGetCastTime               = 0x249394C; // SkillManager$$getCastTime
 
-constexpr uintptr_t kRvaAreaSetAreaID             = 0x028B111C;
-constexpr uintptr_t kRvaAreaIsBattleField         = 0x028B0574;
-constexpr uintptr_t kRvaAreaIsNormalField         = 0x028B0408;
-constexpr uintptr_t kRvaBattleLogEndBattle        = 0x023202F8; // 36828984
+// Probe RVA (log-only untuk uji urutan scene / defeat / exit)
+constexpr uintptr_t kRvaProcessMonsterDefeated    = 0x2153CE0; // NativeConnection$$ProcessMonsterDefeated
+constexpr uintptr_t kRvaClientOnlyChangeArea      = 0x210F294; // NativeConnection$$clientOnlyChangeArea (34659828)
+constexpr uintptr_t kRvaFindBossFieldOverrideBGM  = 0x210A7BC; // NativeConnection$$FindBossFieldOverrideBGMId (34640572)
+constexpr uintptr_t kRvaRequestReturnAreaIDAsync  = 0x2097700; // ClientSocket$$RequestReturnAreaIDAsync (34172832)
+constexpr uintptr_t kRvaRecvRequestReturnAreaID   = 0x20887C4; // ClientSocket$$ReceiveRequestReturnAreaID (34111684)
+constexpr uintptr_t kRvaRecvClientOnlyChangeArea  = 0x20888C0; // ClientSocket$$ReceiveClientOnlyChangeArea (34111936)
 
 NVGcontext* g_vg = nullptr;
 int g_font = -1;
@@ -93,19 +96,12 @@ float (*orig_CommonCalcSkillDelayTime)(void* instance) = nullptr;
 int (*orig_getSkillMotion)(void* instance, int skillID) = nullptr;
 int (*orig_getCastTime)(void* instance, void* skill, int useSspd) = nullptr;
 
-void (*orig_Area_setAreaID)(void* instance, int32_t areaID) = nullptr;
-bool (*orig_Area_isBattleField)(void* instance) = nullptr;
-bool (*orig_Area_isNormalField)(void* instance) = nullptr;
-void (*orig_BattleLog_EndBattle)(void* instance) = nullptr;
-
-std::atomic<bool> g_bossLoopEnabled{false};
-std::atomic<bool> g_seenBossField{false};
-std::atomic<bool> g_bossLoopPending{false};
-std::atomic<int32_t> g_lastAreaId{0};
-std::atomic<int32_t> g_bossLoopAreaId{TARGET_WARP9_AREA_ID};
-std::atomic<int32_t> g_bossLoopX{TARGET_WARP9_X};
-std::atomic<int32_t> g_bossLoopZ{TARGET_WARP9_Z};
-std::atomic<uint64_t> g_bossLoopNextMs{0};
+void (*orig_ProcessMonsterDefeated)(void* instance, int32_t playerUuid, int32_t monsterUuid) = nullptr;
+void (*orig_ClientOnlyChangeArea)(void* instance, int32_t a1, int32_t a2, int32_t a3) = nullptr;
+int32_t (*orig_FindBossFieldOverrideBGMId)(void* instance) = nullptr;
+void* (*orig_RequestReturnAreaIDAsync)(void* instance, int32_t a1) = nullptr;
+void (*orig_RecvRequestReturnAreaID)(void* instance, void* packet) = nullptr;
+void (*orig_RecvClientOnlyChangeArea)(void* instance, void* packet) = nullptr;
 
 bool isLibraryLoaded(const char* name) {
     FILE* fp = std::fopen("/proc/self/maps", "r");
@@ -264,69 +260,35 @@ bool call_set_warp(int32_t areaID, int32_t warpX, int32_t warpZ) {
 #endif
 }
 
-uint64_t bossLoopNowMs() {
-    struct timespec ts{};
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return static_cast<uint64_t>(ts.tv_sec) * 1000ULL +
-           static_cast<uint64_t>(ts.tv_nsec) / 1000000ULL;
+void hook_ProcessMonsterDefeated(void* instance, int32_t playerUuid, int32_t monsterUuid) {
+    LOGI("PROBE ProcessMonsterDefeated inst=%p player=%d mob=%d", instance, playerUuid, monsterUuid);
+    if (orig_ProcessMonsterDefeated) orig_ProcessMonsterDefeated(instance, playerUuid, monsterUuid);
 }
 
-void hook_Area_setAreaID(void* instance, int32_t areaID) {
-    int32_t prev = g_lastAreaId.exchange(areaID, std::memory_order_acq_rel);
-    LOGI("Area.setAreaID prev=%d -> cur=%d", prev, areaID);
-
-    if (areaID == TARGET_WARP8_AREA_ID || areaID == TARGET_WARP9_AREA_ID) {
-        g_seenBossField.store(true, std::memory_order_release);
-        g_bossLoopAreaId.store(areaID, std::memory_order_release);
-        g_bossLoopX.store(5000, std::memory_order_release);
-        g_bossLoopZ.store(5000, std::memory_order_release);
-    } else if (g_bossLoopEnabled.load(std::memory_order_acquire) &&
-               g_seenBossField.load(std::memory_order_acquire)) {
-        g_seenBossField.store(false, std::memory_order_release);
-        g_bossLoopPending.store(true, std::memory_order_release);
-        g_bossLoopNextMs.store(bossLoopNowMs() + 2200ULL, std::memory_order_release);
-        LOGI("BossLoop armed after exit areaID=%d", areaID);
-    }
-
-    if (orig_Area_setAreaID) orig_Area_setAreaID(instance, areaID);
+void hook_ClientOnlyChangeArea(void* instance, int32_t a1, int32_t a2, int32_t a3) {
+    LOGI("PROBE clientOnlyChangeArea inst=%p a1=%d a2=%d a3=%d", instance, a1, a2, a3);
+    if (orig_ClientOnlyChangeArea) orig_ClientOnlyChangeArea(instance, a1, a2, a3);
 }
 
-bool hook_Area_isBattleField(void* instance) {
-    bool res = orig_Area_isBattleField ? orig_Area_isBattleField(instance) : false;
-    if (res) g_seenBossField.store(true, std::memory_order_release);
-    return res;
+int32_t hook_FindBossFieldOverrideBGMId(void* instance) {
+    int32_t r = orig_FindBossFieldOverrideBGMId ? orig_FindBossFieldOverrideBGMId(instance) : 0;
+    LOGI("PROBE FindBossFieldOverrideBGMId inst=%p -> %d", instance, r);
+    return r;
 }
 
-bool hook_Area_isNormalField(void* instance) {
-    bool res = orig_Area_isNormalField ? orig_Area_isNormalField(instance) : false;
-    if (res && g_bossLoopEnabled.load(std::memory_order_acquire) &&
-        g_seenBossField.load(std::memory_order_acquire)) {
-        g_seenBossField.store(false, std::memory_order_release);
-        g_bossLoopPending.store(true, std::memory_order_release);
-        g_bossLoopNextMs.store(bossLoopNowMs() + 2200ULL, std::memory_order_release);
-        LOGI("BossLoop armed from isNormalField");
-    }
-    return res;
+void* hook_RequestReturnAreaIDAsync(void* instance, int32_t a1) {
+    LOGI("PROBE RequestReturnAreaIDAsync inst=%p a1=%d", instance, a1);
+    return orig_RequestReturnAreaIDAsync ? orig_RequestReturnAreaIDAsync(instance, a1) : nullptr;
 }
 
-void hook_BattleLog_EndBattle(void* instance) {
-    LOGI("BattleLog.EndBattle hit inst=%p", instance);
-    if (orig_BattleLog_EndBattle) orig_BattleLog_EndBattle(instance);
+void hook_RecvRequestReturnAreaID(void* instance, void* packet) {
+    LOGI("PROBE ReceiveRequestReturnAreaID inst=%p pkt=%p", instance, packet);
+    if (orig_RecvRequestReturnAreaID) orig_RecvRequestReturnAreaID(instance, packet);
 }
 
-void tick_boss_loop() {
-    if (!g_bossLoopEnabled.load(std::memory_order_acquire)) {
-        g_bossLoopPending.store(false, std::memory_order_release);
-        return;
-    }
-    if (!g_bossLoopPending.load(std::memory_order_acquire)) return;
-    if (bossLoopNowMs() < g_bossLoopNextMs.load(std::memory_order_acquire)) return;
-
-    g_bossLoopPending.store(false, std::memory_order_release);
-    g_bossLoopNextMs.store(bossLoopNowMs() + 5000ULL, std::memory_order_release);
-    call_set_warp(g_bossLoopAreaId.load(std::memory_order_acquire),
-                  g_bossLoopX.load(std::memory_order_acquire),
-                  g_bossLoopZ.load(std::memory_order_acquire));
+void hook_RecvClientOnlyChangeArea(void* instance, void* packet) {
+    LOGI("PROBE ReceiveClientOnlyChangeArea inst=%p pkt=%p", instance, packet);
+    if (orig_RecvClientOnlyChangeArea) orig_RecvClientOnlyChangeArea(instance, packet);
 }
 
 void hook_MonsterToAttack(void* instance, int monsterID, int skillID) {
@@ -511,7 +473,6 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
         if (w > 100 && h > 100) {
             ensureInit();
             syncMenuStateToGame();
-            tick_boss_loop();
 
             if (g_vg) {
                 GLint prevViewport[4] = {0};
@@ -694,25 +655,35 @@ void* gameHookThread(void*) {
                                     reinterpret_cast<void**>(&orig_getCastTime));
         LOGI("DobbyHook getCastTime ret=%d", retCastTime);
 
-        int retSetAreaId = DobbyHook(reinterpret_cast<void*>(base + kRvaAreaSetAreaID),
-                                     reinterpret_cast<void*>(hook_Area_setAreaID),
-                                     reinterpret_cast<void**>(&orig_Area_setAreaID));
-        LOGI("DobbyHook Area.setAreaID ret=%d", retSetAreaId);
+        int retDefeated = DobbyHook(reinterpret_cast<void*>(base + kRvaProcessMonsterDefeated),
+                                    reinterpret_cast<void*>(hook_ProcessMonsterDefeated),
+                                    reinterpret_cast<void**>(&orig_ProcessMonsterDefeated));
+        LOGI("DobbyHook ProcessMonsterDefeated ret=%d", retDefeated);
 
-        int retIsBattle = DobbyHook(reinterpret_cast<void*>(base + kRvaAreaIsBattleField),
-                                    reinterpret_cast<void*>(hook_Area_isBattleField),
-                                    reinterpret_cast<void**>(&orig_Area_isBattleField));
-        LOGI("DobbyHook Area.isBattleField ret=%d", retIsBattle);
+        int retClientArea = DobbyHook(reinterpret_cast<void*>(base + kRvaClientOnlyChangeArea),
+                                      reinterpret_cast<void*>(hook_ClientOnlyChangeArea),
+                                      reinterpret_cast<void**>(&orig_ClientOnlyChangeArea));
+        LOGI("DobbyHook clientOnlyChangeArea ret=%d", retClientArea);
 
-        int retIsNormal = DobbyHook(reinterpret_cast<void*>(base + kRvaAreaIsNormalField),
-                                    reinterpret_cast<void*>(hook_Area_isNormalField),
-                                    reinterpret_cast<void**>(&orig_Area_isNormalField));
-        LOGI("DobbyHook Area.isNormalField ret=%d", retIsNormal);
+        int retBossBgm = DobbyHook(reinterpret_cast<void*>(base + kRvaFindBossFieldOverrideBGM),
+                                   reinterpret_cast<void*>(hook_FindBossFieldOverrideBGMId),
+                                   reinterpret_cast<void**>(&orig_FindBossFieldOverrideBGMId));
+        LOGI("DobbyHook FindBossFieldOverrideBGMId ret=%d", retBossBgm);
 
-        int retEndBattle = DobbyHook(reinterpret_cast<void*>(base + kRvaBattleLogEndBattle),
-                                     reinterpret_cast<void*>(hook_BattleLog_EndBattle),
-                                     reinterpret_cast<void**>(&orig_BattleLog_EndBattle));
-        LOGI("DobbyHook BattleLog.EndBattle ret=%d", retEndBattle);
+        int retReqRet = DobbyHook(reinterpret_cast<void*>(base + kRvaRequestReturnAreaIDAsync),
+                                  reinterpret_cast<void*>(hook_RequestReturnAreaIDAsync),
+                                  reinterpret_cast<void**>(&orig_RequestReturnAreaIDAsync));
+        LOGI("DobbyHook RequestReturnAreaIDAsync ret=%d", retReqRet);
+
+        int retRecvRet = DobbyHook(reinterpret_cast<void*>(base + kRvaRecvRequestReturnAreaID),
+                                   reinterpret_cast<void*>(hook_RecvRequestReturnAreaID),
+                                   reinterpret_cast<void**>(&orig_RecvRequestReturnAreaID));
+        LOGI("DobbyHook ReceiveRequestReturnAreaID ret=%d", retRecvRet);
+
+        int retRecvClient = DobbyHook(reinterpret_cast<void*>(base + kRvaRecvClientOnlyChangeArea),
+                                      reinterpret_cast<void*>(hook_RecvClientOnlyChangeArea),
+                                      reinterpret_cast<void**>(&orig_RecvClientOnlyChangeArea));
+        LOGI("DobbyHook ReceiveClientOnlyChangeArea ret=%d", retRecvClient);
     }
 #endif
     LOGI("Game hooks done");
