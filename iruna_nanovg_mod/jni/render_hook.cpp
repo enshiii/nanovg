@@ -72,7 +72,7 @@ constexpr int32_t  BOSS_LOOP_REENTRY_WARP_X  = 5000;
 constexpr int32_t  BOSS_LOOP_REENTRY_WARP_Z  = 5000;
 constexpr uint64_t REENTRY_SETTLE_AFTER_AREA_MS = 4000ULL;
 constexpr uint64_t CHANGE_AREA_INFLIGHT_TTL_MS  = 8000ULL;
-constexpr int      BOSS_LOOP_MAX_REENTRY_ATTEMPTS = 1;
+constexpr int      BOSS_LOOP_MAX_REENTRY_ATTEMPTS = 0;
 
 // RVA libil2cpp.so (arm64-v8a)
 constexpr uintptr_t kRvaPlayerGetInstance         = 0x21B6B58;
@@ -1067,7 +1067,8 @@ void syncMenuStateToGame() {
             bool gapOk = (lastSent == 0) || (lastTarget != bossArea) || ((now - lastSent) >= BOSS_LOOP_REENTRY_GAP_MS);
             bool notInFlight = !g_changeAreaInFlight.load(std::memory_order_acquire);
             int curReentryCount = g_reentryCount.load(std::memory_order_acquire);
-            bool underLimit = (curReentryCount < BOSS_LOOP_MAX_REENTRY_ATTEMPTS);
+            bool underLimit = (BOSS_LOOP_MAX_REENTRY_ATTEMPTS <= 0) ||
+                  (curReentryCount < BOSS_LOOP_MAX_REENTRY_ATTEMPTS);
             if (areaOk && gapOk && notInFlight && underLimit && hasBossChangeArea && bossSockInst != 0) {
                 g_lastReentrySentMs.store(now, std::memory_order_release);
                 g_lastReentryTargetArea.store(bossArea, std::memory_order_release);
