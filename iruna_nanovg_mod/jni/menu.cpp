@@ -532,3 +532,4 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
         drawText(vg, font, p.contentX, p.startY + 72.0f, 14.0f,
                  nvgRGBA(120, 224, 165, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "Auth: Verified");
     }
+}
