@@ -1018,7 +1018,8 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
         if (w > 100 && h > 100) {
             ensureInit();
             syncMenuStateToGame();
-            flushQueuedChangeAreaOnMainThread();
+            void flushQueuedChangeAreaOnMainThread();
+            
 
             if (g_vg) {
                 GLint prevViewport[4] = {0};
