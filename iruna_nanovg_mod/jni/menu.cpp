@@ -255,13 +255,14 @@ void initDefaultMenu(MenuState& state) {
 
     state.multiAttack = 1;
     state.multiSkill = 1;
+    state.bossLoop = false;
     state.menuAlpha = 0.92f;
     state.uiScale = 1.0f;
 
     state.panelX = 240.0f;
     state.panelY = 80.0f;
     state.panelW = 540.0f;
-    state.panelH = 445.0f;
+    state.panelH = 505.0f;
 
     state.hideBtnX = 60.0f;
     state.hideBtnY = 140.0f;
@@ -368,9 +369,13 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
                               state.selectedWarp == 0 ? "Queued Wind Ark" : "Queued Wind Ark Boss");
             }
         } else if (state.activeTab == 2) {
-            for (int i = 0; i < 4; ++i) {
+            for (int i = 0; i < 5; ++i) {
                 float ry = p.startY + i * (p.rowH + p.rowGap);
                 if (!hitRectPad(x, y, p.contentX, ry, p.contentW, p.rowH, rowPad)) continue;
+                if (i == 4) {
+                    state.bossLoop = !state.bossLoop;
+                    break;
+                }
                 int sliderId = i + 1;
                 float tx, ty, tw, th;
                 getSliderTrack(p, ry, tx, ty, tw, th);
@@ -518,6 +523,7 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
         drawSliderRow(vg, p, 1, "Multi Skill", sklTxt, (state.multiSkill - 1) / 4.0f, font);
         drawSliderRow(vg, p, 2, "Menu Alpha", alpTxt, (state.menuAlpha - 0.35f) / 0.65f, font);
         drawSliderRow(vg, p, 3, "UI Scale", sclTxt, (state.uiScale - 0.80f) / 0.45f, font);
+        drawToggleRow(vg, p, 4, "Boss Loop", state.bossLoop, font);
     } else {
         drawText(vg, font, p.contentX, p.startY + 12.0f, 15.0f,
                  nvgRGBA(232, 238, 248, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "Target: com.asobimo.iruna_en (arm64-v8a)");
@@ -526,4 +532,3 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
         drawText(vg, font, p.contentX, p.startY + 72.0f, 14.0f,
                  nvgRGBA(120, 224, 165, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "Auth: Verified");
     }
-}
