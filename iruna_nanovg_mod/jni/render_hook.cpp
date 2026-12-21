@@ -57,6 +57,10 @@ constexpr uintptr_t kRvaRequestReturnAreaIDAsync  = 0x2097700; // ClientSocket$$
 constexpr uintptr_t kRvaRecvRequestReturnAreaID   = 0x20887C4; // ClientSocket$$ReceiveRequestReturnAreaID (34111684)
 constexpr uintptr_t kRvaRecvClientOnlyChangeArea  = 0x20888C0; // ClientSocket$$ReceiveClientOnlyChangeArea (34111936)
 
+constexpr uintptr_t kRvaReqPartyOnlyAreaOriginalID = 0x213878C; // NativeConnection$$requestPartyOnlyAreaOriginalID
+constexpr uintptr_t kRvaReqPartyOnlyAreaReturnID   = 0x2138804; // NativeConnection$$requestPartyOnlyAreaReturnID
+constexpr uintptr_t kRvaReqPartyOnlyAreaInfo       = 0x213887C; // NativeConnection$$requestPartyOnlyAreaInfo
+
 NVGcontext* g_vg = nullptr;
 int g_font = -1;
 bool g_inited = false;
@@ -102,6 +106,10 @@ int32_t (*orig_FindBossFieldOverrideBGMId)(void* instance) = nullptr;
 void* (*orig_RequestReturnAreaIDAsync)(void* instance, int32_t a1) = nullptr;
 void (*orig_RecvRequestReturnAreaID)(void* instance, void* packet) = nullptr;
 void (*orig_RecvClientOnlyChangeArea)(void* instance, void* packet) = nullptr;
+
+void (*orig_ReqPartyOnlyAreaOriginalID)(void* instance) = nullptr;
+void (*orig_ReqPartyOnlyAreaReturnID)(void* instance) = nullptr;
+void (*orig_ReqPartyOnlyAreaInfo)(void* instance) = nullptr;
 
 bool isLibraryLoaded(const char* name) {
     FILE* fp = std::fopen("/proc/self/maps", "r");
@@ -289,6 +297,21 @@ void hook_RecvRequestReturnAreaID(void* instance, void* packet) {
 void hook_RecvClientOnlyChangeArea(void* instance, void* packet) {
     LOGI("PROBE ReceiveClientOnlyChangeArea inst=%p pkt=%p", instance, packet);
     if (orig_RecvClientOnlyChangeArea) orig_RecvClientOnlyChangeArea(instance, packet);
+}
+
+void hook_ReqPartyOnlyAreaOriginalID(void* instance) {
+    LOGI("PROBE requestPartyOnlyAreaOriginalID inst=%p", instance);
+    if (orig_ReqPartyOnlyAreaOriginalID) orig_ReqPartyOnlyAreaOriginalID(instance);
+}
+
+void hook_ReqPartyOnlyAreaReturnID(void* instance) {
+    LOGI("PROBE requestPartyOnlyAreaReturnID inst=%p", instance);
+    if (orig_ReqPartyOnlyAreaReturnID) orig_ReqPartyOnlyAreaReturnID(instance);
+}
+
+void hook_ReqPartyOnlyAreaInfo(void* instance) {
+    LOGI("PROBE requestPartyOnlyAreaInfo inst=%p", instance);
+    if (orig_ReqPartyOnlyAreaInfo) orig_ReqPartyOnlyAreaInfo(instance);
 }
 
 void hook_MonsterToAttack(void* instance, int monsterID, int skillID) {
@@ -684,6 +707,21 @@ void* gameHookThread(void*) {
                                       reinterpret_cast<void*>(hook_RecvClientOnlyChangeArea),
                                       reinterpret_cast<void**>(&orig_RecvClientOnlyChangeArea));
         LOGI("DobbyHook ReceiveClientOnlyChangeArea ret=%d", retRecvClient);
+
+        int retPartyOrig = DobbyHook(reinterpret_cast<void*>(base + kRvaReqPartyOnlyAreaOriginalID),
+                                     reinterpret_cast<void*>(hook_ReqPartyOnlyAreaOriginalID),
+                                     reinterpret_cast<void**>(&orig_ReqPartyOnlyAreaOriginalID));
+        LOGI("DobbyHook requestPartyOnlyAreaOriginalID ret=%d", retPartyOrig);
+
+        int retPartyRet = DobbyHook(reinterpret_cast<void*>(base + kRvaReqPartyOnlyAreaReturnID),
+                                    reinterpret_cast<void*>(hook_ReqPartyOnlyAreaReturnID),
+                                    reinterpret_cast<void**>(&orig_ReqPartyOnlyAreaReturnID));
+        LOGI("DobbyHook requestPartyOnlyAreaReturnID ret=%d", retPartyRet);
+
+        int retPartyInfo = DobbyHook(reinterpret_cast<void*>(base + kRvaReqPartyOnlyAreaInfo),
+                                     reinterpret_cast<void*>(hook_ReqPartyOnlyAreaInfo),
+                                     reinterpret_cast<void**>(&orig_ReqPartyOnlyAreaInfo));
+        LOGI("DobbyHook requestPartyOnlyAreaInfo ret=%d", retPartyInfo);
     }
 #endif
     LOGI("Game hooks done");
