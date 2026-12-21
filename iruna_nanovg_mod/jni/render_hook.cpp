@@ -34,7 +34,7 @@
 // 0 = SAFE MODE (log-only, tidak memanggil call_set_warp otomatis)
 // 1 = ARMED RE-ENTRY (memanggil call_set_warp ke lastBossAreaId setelah kembali ke retArea)
 #ifndef BOSS_LOOP_REENTRY_ENABLED
-#define BOSS_LOOP_REENTRY_ENABLED 0
+#define BOSS_LOOP_REENTRY_ENABLED 1
 #endif
 
 // 0 = OFF
