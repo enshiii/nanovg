@@ -35,6 +35,9 @@ constexpr int32_t TARGET_WARP9_AREA_ID = 80010;
 constexpr int32_t TARGET_WARP9_X       = 5000;
 constexpr int32_t TARGET_WARP9_Z       = 5000;
 
+constexpr uint64_t BOSS_LOOP_DELAY_MS    = 3500ULL;
+constexpr uint64_t BOSS_LOOP_COOLDOWN_MS = 10000ULL;
+
 // RVA libil2cpp.so (arm64-v8a)
 constexpr uintptr_t kRvaPlayerGetInstance         = 0x21B6B58;
 constexpr uintptr_t kRvaPlayerMove                = 0x21CD930;
@@ -55,12 +58,6 @@ constexpr uintptr_t kRvaBattleLogMonsterDead      = 0x231D254; // Graphic.DebugD
 constexpr uintptr_t kRvaDebugDrawMonsterDead      = 0x231D234; // Graphic.DebugDraw$$MonsterDead
 constexpr uintptr_t kRvaSetExceptionalMapDrawPos  = 0x25214A8; // Connection.ConnectionVar$$SetExceptionalAdjustMapDrawPosition
 
-// Dinonaktifkan sementara karena memicu loop loading / salah signature:
-// constexpr uintptr_t kRvaIsPartyOnlyAreaID         = 0x28B1134;
-// constexpr uintptr_t kRvaSetPartyOnlyRetAreaID     = 0x28B1124;
-// constexpr uintptr_t kRvaSetForceChangeAreaPkt    = 0x2363A24;
-// constexpr uintptr_t kRvaClientSocketChangeArea    = 0x208DA84;
-
 NVGcontext* g_vg = nullptr;
 int g_font = -1;
 bool g_inited = false;
@@ -76,13 +73,24 @@ std::atomic<uintptr_t> g_lastPlayerInstance{0};
 std::atomic<uintptr_t> g_lastWarpInstance{0};
 std::atomic<bool> g_warpJustExecuted{false};
 
+std::atomic<bool> g_hasLastValidWarp{false};
+std::atomic<int32_t> g_lastValidWarpAreaId{TARGET_WARP9_AREA_ID};
+std::atomic<int32_t> g_lastValidWarpX{TARGET_WARP9_X};
+std::atomic<int32_t> g_lastValidWarpZ{TARGET_WARP9_Z};
+
 std::atomic<int> g_monsterAttackRepeat{1};
 std::atomic<int> g_skillUseRepeat{1};
+
+std::atomic<bool> g_bossLoopEnabled{false};
+std::atomic<bool> g_bossDeadPending{false};
+std::atomic<uint64_t> g_bossLoopTriggerTimeMs{0};
+std::atomic<uint64_t> g_bossLoopCooldownUntilMs{0};
 
 bool g_prevWalkthrough = false;
 float g_prevMoveSpeed = -1.0f;
 int g_prevMultiAttack = -1;
 int g_prevMultiSkill = -1;
+bool g_prevBossLoop = false;
 
 using eglSwapBuffers_fn = EGLBoolean (*)(EGLDisplay, EGLSurface);
 eglSwapBuffers_fn orig_eglSwapBuffers = nullptr;
@@ -104,6 +112,20 @@ void (*orig_MonsterDeadPush)(void* instance) = nullptr;
 void (*orig_BattleLogMonsterDead)(void* instance) = nullptr;
 void (*orig_DebugDrawMonsterDead)(void* instance) = nullptr;
 void (*orig_SetExceptionalMapDrawPos)(void* instance, int32_t areaID) = nullptr;
+
+uint64_t nowMonotonicMs() {
+    struct timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000ULL +
+           static_cast<uint64_t>(ts.tv_nsec) / 1000000ULL;
+}
+
+bool isValidWarpAreaAndCoord(int areaID, int warpX, int warpZ) {
+    if (areaID <= 0 || areaID == 700 || areaID > 200000) return false;
+    if (warpX < -20000 || warpX > 20000) return false;
+    if (warpZ < -20000 || warpZ > 20000) return false;
+    return true;
+}
 
 bool isLibraryLoaded(const char* name) {
     FILE* fp = std::fopen("/proc/self/maps", "r");
@@ -230,6 +252,14 @@ void hook_setWarp(void* instance, int areaID, int warpX, int warpZ) {
     }
     LOGI("hook_setWarp inst=0x%llx areaID=%d (%d,%d)",
          static_cast<unsigned long long>(addr), areaID, warpX, warpZ);
+
+    if (isValidWarpAreaAndCoord(areaID, warpX, warpZ)) {
+        g_lastValidWarpAreaId.store(static_cast<int32_t>(areaID), std::memory_order_release);
+        g_lastValidWarpX.store(static_cast<int32_t>(warpX), std::memory_order_release);
+        g_lastValidWarpZ.store(static_cast<int32_t>(warpZ), std::memory_order_release);
+        g_hasLastValidWarp.store(true, std::memory_order_release);
+    }
+
     if (orig_setWarp != nullptr) {
         orig_setWarp(instance, areaID, warpX, warpZ);
     }
@@ -241,7 +271,7 @@ bool call_set_warp(int32_t areaID, int32_t warpX, int32_t warpZ) {
         LOGI("setWarp skipped: orig_setWarp is null");
         return false;
     }
-    uintptr_t warpInst = g_lastWarpInstance.exchange(0, std::memory_order_acq_rel);
+    uintptr_t warpInst = g_lastWarpInstance.load(std::memory_order_acquire);
     void* targetInst = (warpInst >= 0x10000ULL) ? reinterpret_cast<void*>(warpInst)
                                                : resolve_player_instance();
     if (targetInst == nullptr) {
@@ -275,6 +305,18 @@ void hook_BattleLogMonsterDead(void* instance) {
 void hook_DebugDrawMonsterDead(void* instance) {
     LOGI("PROBE DebugDraw.MonsterDead inst=%p", instance);
     if (orig_DebugDrawMonsterDead) orig_DebugDrawMonsterDead(instance);
+
+    if (!g_bossLoopEnabled.load(std::memory_order_acquire)) return;
+    uint64_t now = nowMonotonicMs();
+    if (now < g_bossLoopCooldownUntilMs.load(std::memory_order_acquire)) return;
+
+    bool expected = false;
+    if (g_bossDeadPending.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        uint64_t triggerAt = now + BOSS_LOOP_DELAY_MS;
+        g_bossLoopTriggerTimeMs.store(triggerAt, std::memory_order_release);
+        g_bossLoopCooldownUntilMs.store(now + BOSS_LOOP_COOLDOWN_MS, std::memory_order_release);
+        LOGI("BossLoop armed delay=%llu ms", static_cast<unsigned long long>(BOSS_LOOP_DELAY_MS));
+    }
 }
 
 void hook_SetExceptionalMapDrawPos(void* instance, int32_t areaID) {
@@ -424,12 +466,44 @@ void syncMenuStateToGame() {
         int v = g_menu.multiSkill < 1 ? 1 : (g_menu.multiSkill > 5 ? 5 : g_menu.multiSkill);
         g_skillUseRepeat.store(v, std::memory_order_release);
     }
+    if (g_menu.bossLoop != g_prevBossLoop) {
+        g_prevBossLoop = g_menu.bossLoop;
+        g_bossLoopEnabled.store(g_menu.bossLoop, std::memory_order_release);
+        if (!g_menu.bossLoop) {
+            g_bossDeadPending.store(false, std::memory_order_release);
+        }
+        LOGI("BossLoop %s", g_menu.bossLoop ? "ON" : "OFF");
+    }
 
     int warpId = g_pendingWarpId.exchange(-1, std::memory_order_acq_rel);
     if (warpId == 0) {
         call_set_warp(TARGET_WARP8_AREA_ID, TARGET_WARP8_X, TARGET_WARP8_Z);
     } else if (warpId == 1) {
         call_set_warp(TARGET_WARP9_AREA_ID, TARGET_WARP9_X, TARGET_WARP9_Z);
+    }
+
+    if (g_bossLoopEnabled.load(std::memory_order_acquire) &&
+        g_bossDeadPending.load(std::memory_order_acquire)) {
+        uint64_t now = nowMonotonicMs();
+        uint64_t triggerAt = g_bossLoopTriggerTimeMs.load(std::memory_order_acquire);
+        if (now >= triggerAt) {
+            g_bossDeadPending.store(false, std::memory_order_release);
+
+            int32_t areaId = TARGET_WARP9_AREA_ID;
+            int32_t warpX  = TARGET_WARP9_X;
+            int32_t warpZ  = TARGET_WARP9_Z;
+            const char* source = "fallback:WindArkBoss";
+
+            if (g_hasLastValidWarp.load(std::memory_order_acquire)) {
+                areaId = g_lastValidWarpAreaId.load(std::memory_order_acquire);
+                warpX  = g_lastValidWarpX.load(std::memory_order_acquire);
+                warpZ  = g_lastValidWarpZ.load(std::memory_order_acquire);
+                source = "lastValidWarp";
+            }
+
+            LOGI("BossLoop exec (%s) -> areaID=%d (%d,%d)", source, areaId, warpX, warpZ);
+            call_set_warp(areaId, warpX, warpZ);
+        }
     }
 }
 
@@ -466,7 +540,7 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
             syncMenuStateToGame();
 
             if (g_vg) {
-                GLint prevViewport[4] = {0};
+                 GLint prevViewport[4] = {0};
                 GLint prevScissor[4] = {0};
                 GLint prevProgram = 0;
                 GLint prevArrayBuf = 0;
