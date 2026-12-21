@@ -52,11 +52,17 @@ constexpr uintptr_t kRvaCommonCalcSkillDelayTime  = 0x24961C0; // SkillManager$$
 constexpr uintptr_t kRvaGetSkillMotion            = 0x24B5150; // SkillManager$$getSkillMotion
 constexpr uintptr_t kRvaGetCastTime               = 0x249394C; // SkillManager$$getCastTime
 
-// Probe RVA aktif (log-only, aman dari loop loading/flicker)
+// Probe RVA defeat / map draw (log-only)
 constexpr uintptr_t kRvaMonsterDeadPush           = 0x2390514; // FromJNI.NativeMonsterManager$$MonsterDeadPush
 constexpr uintptr_t kRvaBattleLogMonsterDead      = 0x231D254; // Graphic.DebugDraw.BattleLogManager$$MonsterDead
 constexpr uintptr_t kRvaDebugDrawMonsterDead      = 0x231D234; // Graphic.DebugDraw$$MonsterDead
 constexpr uintptr_t kRvaSetExceptionalMapDrawPos  = 0x25214A8; // Connection.ConnectionVar$$SetExceptionalAdjustMapDrawPosition
+
+// Read-only Area ID probes (hasil script.json)
+constexpr uintptr_t kRvaAreaMgrGetAreaID          = 0x28A84D4; // Area.AreaManager$$getAreaID
+constexpr uintptr_t kRvaAreaMgrGetPartyRetAreaID  = 0x28B112C; // Area.AreaManager$$getPartyOnlyAreaRetAreaID
+constexpr uintptr_t kRvaPartyAreaInfoGetAreaID    = 0x28BAD98; // Area.PartyOnlyAreaInfo$$getAreaID
+constexpr uintptr_t kRvaIslandAreaMgrGetAreaID    = 0x22029BC; // Island.IslandAreaManager$$getAreaID
 
 NVGcontext* g_vg = nullptr;
 int g_font = -1;
@@ -73,10 +79,10 @@ std::atomic<uintptr_t> g_lastPlayerInstance{0};
 std::atomic<uintptr_t> g_lastWarpInstance{0};
 std::atomic<bool> g_warpJustExecuted{false};
 
-std::atomic<bool> g_hasLastValidWarp{false};
-std::atomic<int32_t> g_lastValidWarpAreaId{TARGET_WARP9_AREA_ID};
-std::atomic<int32_t> g_lastValidWarpX{TARGET_WARP9_X};
-std::atomic<int32_t> g_lastValidWarpZ{TARGET_WARP9_Z};
+std::atomic<int32_t> g_lastAreaMgrId{-1};
+std::atomic<int32_t> g_lastPartyRetAreaId{-1};
+std::atomic<int32_t> g_lastPartyInfoAreaId{-1};
+std::atomic<int32_t> g_lastIslandAreaId{-1};
 
 std::atomic<int> g_monsterAttackRepeat{1};
 std::atomic<int> g_skillUseRepeat{1};
@@ -113,18 +119,16 @@ void (*orig_BattleLogMonsterDead)(void* instance) = nullptr;
 void (*orig_DebugDrawMonsterDead)(void* instance) = nullptr;
 void (*orig_SetExceptionalMapDrawPos)(void* instance, int32_t areaID) = nullptr;
 
+int32_t (*orig_AreaMgr_getAreaID)(void* instance) = nullptr;
+int32_t (*orig_AreaMgr_getPartyRetAreaID)(void* instance) = nullptr;
+int32_t (*orig_PartyAreaInfo_getAreaID)(void* instance) = nullptr;
+int32_t (*orig_IslandAreaMgr_getAreaID)(void* instance) = nullptr;
+
 uint64_t nowMonotonicMs() {
     struct timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return static_cast<uint64_t>(ts.tv_sec) * 1000ULL +
            static_cast<uint64_t>(ts.tv_nsec) / 1000000ULL;
-}
-
-bool isValidWarpAreaAndCoord(int areaID, int warpX, int warpZ) {
-    if (areaID <= 0 || areaID == 700 || areaID > 200000) return false;
-    if (warpX < -20000 || warpX > 20000) return false;
-    if (warpZ < -20000 || warpZ > 20000) return false;
-    return true;
 }
 
 bool isLibraryLoaded(const char* name) {
@@ -252,14 +256,6 @@ void hook_setWarp(void* instance, int areaID, int warpX, int warpZ) {
     }
     LOGI("hook_setWarp inst=0x%llx areaID=%d (%d,%d)",
          static_cast<unsigned long long>(addr), areaID, warpX, warpZ);
-
-    if (isValidWarpAreaAndCoord(areaID, warpX, warpZ)) {
-        g_lastValidWarpAreaId.store(static_cast<int32_t>(areaID), std::memory_order_release);
-        g_lastValidWarpX.store(static_cast<int32_t>(warpX), std::memory_order_release);
-        g_lastValidWarpZ.store(static_cast<int32_t>(warpZ), std::memory_order_release);
-        g_hasLastValidWarp.store(true, std::memory_order_release);
-    }
-
     if (orig_setWarp != nullptr) {
         orig_setWarp(instance, areaID, warpX, warpZ);
     }
@@ -292,6 +288,42 @@ bool call_set_warp(int32_t areaID, int32_t warpX, int32_t warpZ) {
 #endif
 }
 
+int32_t hook_AreaMgr_getAreaID(void* instance) {
+    int32_t areaId = orig_AreaMgr_getAreaID ? orig_AreaMgr_getAreaID(instance) : -1;
+    int32_t prev = g_lastAreaMgrId.exchange(areaId, std::memory_order_acq_rel);
+    if (areaId != prev) {
+        LOGI("AREA_PROBE AreaManager.getAreaID inst=%p %d -> %d", instance, prev, areaId);
+    }
+    return areaId;
+}
+
+int32_t hook_AreaMgr_getPartyRetAreaID(void* instance) {
+    int32_t areaId = orig_AreaMgr_getPartyRetAreaID ? orig_AreaMgr_getPartyRetAreaID(instance) : -1;
+    int32_t prev = g_lastPartyRetAreaId.exchange(areaId, std::memory_order_acq_rel);
+    if (areaId != prev) {
+        LOGI("AREA_PROBE AreaManager.getPartyOnlyAreaRetAreaID inst=%p %d -> %d", instance, prev, areaId);
+    }
+    return areaId;
+}
+
+int32_t hook_PartyAreaInfo_getAreaID(void* instance) {
+    int32_t areaId = orig_PartyAreaInfo_getAreaID ? orig_PartyAreaInfo_getAreaID(instance) : -1;
+    int32_t prev = g_lastPartyInfoAreaId.exchange(areaId, std::memory_order_acq_rel);
+    if (areaId != prev) {
+        LOGI("AREA_PROBE PartyOnlyAreaInfo.getAreaID inst=%p %d -> %d", instance, prev, areaId);
+    }
+    return areaId;
+}
+
+int32_t hook_IslandAreaMgr_getAreaID(void* instance) {
+    int32_t areaId = orig_IslandAreaMgr_getAreaID ? orig_IslandAreaMgr_getAreaID(instance) : -1;
+    int32_t prev = g_lastIslandAreaId.exchange(areaId, std::memory_order_acq_rel);
+    if (areaId != prev) {
+        LOGI("AREA_PROBE IslandAreaManager.getAreaID inst=%p %d -> %d", instance, prev, areaId);
+    }
+    return areaId;
+}
+
 void hook_MonsterDeadPush(void* instance) {
     LOGI("PROBE MonsterDeadPush inst=%p", instance);
     if (orig_MonsterDeadPush) orig_MonsterDeadPush(instance);
@@ -303,7 +335,11 @@ void hook_BattleLogMonsterDead(void* instance) {
 }
 
 void hook_DebugDrawMonsterDead(void* instance) {
-    LOGI("PROBE DebugDraw.MonsterDead inst=%p", instance);
+    LOGI("PROBE DebugDraw.MonsterDead inst=%p areaMgr=%d partyInfo=%d partyRet=%d",
+         instance,
+         g_lastAreaMgrId.load(std::memory_order_acquire),
+         g_lastPartyInfoAreaId.load(std::memory_order_acquire),
+         g_lastPartyRetAreaId.load(std::memory_order_acquire));
     if (orig_DebugDrawMonsterDead) orig_DebugDrawMonsterDead(instance);
 
     if (!g_bossLoopEnabled.load(std::memory_order_acquire)) return;
@@ -312,10 +348,9 @@ void hook_DebugDrawMonsterDead(void* instance) {
 
     bool expected = false;
     if (g_bossDeadPending.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
-        uint64_t triggerAt = now + BOSS_LOOP_DELAY_MS;
-        g_bossLoopTriggerTimeMs.store(triggerAt, std::memory_order_release);
+        g_bossLoopTriggerTimeMs.store(now + BOSS_LOOP_DELAY_MS, std::memory_order_release);
         g_bossLoopCooldownUntilMs.store(now + BOSS_LOOP_COOLDOWN_MS, std::memory_order_release);
-        LOGI("BossLoop armed delay=%llu ms", static_cast<unsigned long long>(BOSS_LOOP_DELAY_MS));
+        LOGI("BossLoop armed (safe mode) delay=%llu ms", static_cast<unsigned long long>(BOSS_LOOP_DELAY_MS));
     }
 }
 
@@ -472,9 +507,10 @@ void syncMenuStateToGame() {
         if (!g_menu.bossLoop) {
             g_bossDeadPending.store(false, std::memory_order_release);
         }
-        LOGI("BossLoop %s", g_menu.bossLoop ? "ON" : "OFF");
+        LOGI("BossLoop %s (safe mode)", g_menu.bossLoop ? "ON" : "OFF");
     }
 
+    // Manual CALL WARP button tetap berfungsi
     int warpId = g_pendingWarpId.exchange(-1, std::memory_order_acq_rel);
     if (warpId == 0) {
         call_set_warp(TARGET_WARP8_AREA_ID, TARGET_WARP8_X, TARGET_WARP8_Z);
@@ -482,27 +518,18 @@ void syncMenuStateToGame() {
         call_set_warp(TARGET_WARP9_AREA_ID, TARGET_WARP9_X, TARGET_WARP9_Z);
     }
 
+    // Safe mode: tidak memanggil call_set_warp otomatis saat boss mati
     if (g_bossLoopEnabled.load(std::memory_order_acquire) &&
         g_bossDeadPending.load(std::memory_order_acquire)) {
         uint64_t now = nowMonotonicMs();
         uint64_t triggerAt = g_bossLoopTriggerTimeMs.load(std::memory_order_acquire);
         if (now >= triggerAt) {
             g_bossDeadPending.store(false, std::memory_order_release);
-
-            int32_t areaId = TARGET_WARP9_AREA_ID;
-            int32_t warpX  = TARGET_WARP9_X;
-            int32_t warpZ  = TARGET_WARP9_Z;
-            const char* source = "fallback:WindArkBoss";
-
-            if (g_hasLastValidWarp.load(std::memory_order_acquire)) {
-                areaId = g_lastValidWarpAreaId.load(std::memory_order_acquire);
-                warpX  = g_lastValidWarpX.load(std::memory_order_acquire);
-                warpZ  = g_lastValidWarpZ.load(std::memory_order_acquire);
-                source = "lastValidWarp";
-            }
-
-            LOGI("BossLoop exec (%s) -> areaID=%d (%d,%d)", source, areaId, warpX, warpZ);
-            call_set_warp(areaId, warpX, warpZ);
+            LOGI("BossLoop skip auto-warp (safe mode) areaMgr=%d partyInfo=%d partyRet=%d island=%d",
+                 g_lastAreaMgrId.load(std::memory_order_acquire),
+                 g_lastPartyInfoAreaId.load(std::memory_order_acquire),
+                 g_lastPartyRetAreaId.load(std::memory_order_acquire),
+                 g_lastIslandAreaId.load(std::memory_order_acquire));
         }
     }
 }
@@ -540,7 +567,7 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
             syncMenuStateToGame();
 
             if (g_vg) {
-                 GLint prevViewport[4] = {0};
+                GLint prevViewport[4] = {0};
                 GLint prevScissor[4] = {0};
                 GLint prevProgram = 0;
                 GLint prevArrayBuf = 0;
@@ -739,6 +766,26 @@ void* gameHookThread(void*) {
                                    reinterpret_cast<void*>(hook_SetExceptionalMapDrawPos),
                                    reinterpret_cast<void**>(&orig_SetExceptionalMapDrawPos));
         LOGI("DobbyHook SetExceptionalAdjustMapDrawPosition ret=%d", retMapDraw);
+
+        int retAreaMgr = DobbyHook(reinterpret_cast<void*>(base + kRvaAreaMgrGetAreaID),
+                                   reinterpret_cast<void*>(hook_AreaMgr_getAreaID),
+                                   reinterpret_cast<void**>(&orig_AreaMgr_getAreaID));
+        LOGI("DobbyHook AreaManager.getAreaID ret=%d", retAreaMgr);
+
+        int retPartyRet = DobbyHook(reinterpret_cast<void*>(base + kRvaAreaMgrGetPartyRetAreaID),
+                                    reinterpret_cast<void*>(hook_AreaMgr_getPartyRetAreaID),
+                                    reinterpret_cast<void**>(&orig_AreaMgr_getPartyRetAreaID));
+        LOGI("DobbyHook AreaManager.getPartyOnlyAreaRetAreaID ret=%d", retPartyRet);
+
+        int retPartyInfo = DobbyHook(reinterpret_cast<void*>(base + kRvaPartyAreaInfoGetAreaID),
+                                     reinterpret_cast<void*>(hook_PartyAreaInfo_getAreaID),
+                                     reinterpret_cast<void**>(&orig_PartyAreaInfo_getAreaID));
+        LOGI("DobbyHook PartyOnlyAreaInfo.getAreaID ret=%d", retPartyInfo);
+
+        int retIslandArea = DobbyHook(reinterpret_cast<void*>(base + kRvaIslandAreaMgrGetAreaID),
+                                      reinterpret_cast<void*>(hook_IslandAreaMgr_getAreaID),
+                                      reinterpret_cast<void**>(&orig_IslandAreaMgr_getAreaID));
+        LOGI("DobbyHook IslandAreaManager.getAreaID ret=%d", retIslandArea);
     }
 #endif
     LOGI("Game hooks done");
