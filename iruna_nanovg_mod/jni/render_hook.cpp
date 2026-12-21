@@ -64,6 +64,16 @@ constexpr uintptr_t kRvaAreaMgrGetPartyRetAreaID  = 0x28B112C; // Area.AreaManag
 constexpr uintptr_t kRvaPartyAreaInfoGetAreaID    = 0x28BAD98; // Area.PartyOnlyAreaInfo$$getAreaID
 constexpr uintptr_t kRvaIslandAreaMgrGetAreaID    = 0x22029BC; // Island.IslandAreaManager$$getAreaID
 
+// Party / area transition probes (log-only)
+constexpr uintptr_t kRvaChangePartyOnlyArea = 0x208DB24; // ClientSocket$$ChangePartyOnlyArea
+constexpr uintptr_t kRvaCreatePartyOnlyArea = 0x208DC3C; // ClientSocket$$CreatePartyOnlyArea
+constexpr uintptr_t kRvaReturnToSavePoint   = 0x28B0C70; // AreaManager$$ReturnToSavePoint
+
+void (*orig_ChangePartyOnlyArea)(void* instance) = nullptr;
+void (*orig_CreatePartyOnlyArea)(void* instance) = nullptr;
+void (*orig_ReturnToSavePoint)(void* instance) = nullptr;
+
+
 NVGcontext* g_vg = nullptr;
 int g_font = -1;
 bool g_inited = false;
@@ -443,6 +453,22 @@ float hook_CommonCalcSkillDelayTime(void* instance) {
     return 0.0f;
 }
 
+void hook_ChangePartyOnlyArea(void* instance) {
+    LOGI("PROBE ChangePartyOnlyArea inst=%p", instance);
+    if (orig_ChangePartyOnlyArea) orig_ChangePartyOnlyArea(instance);
+}
+
+void hook_CreatePartyOnlyArea(void* instance) {
+    LOGI("PROBE CreatePartyOnlyArea inst=%p", instance);
+    if (orig_CreatePartyOnlyArea) orig_CreatePartyOnlyArea(instance);
+}
+
+void hook_ReturnToSavePoint(void* instance) {
+    LOGI("PROBE ReturnToSavePoint inst=%p", instance);
+    if (orig_ReturnToSavePoint) orig_ReturnToSavePoint(instance);
+}
+
+
 int hook_getSkillMotion(void* instance, int skillID) {
     if (g_menu.noSkillMotion) {
         return 0;
@@ -787,6 +813,21 @@ void* gameHookThread(void*) {
                                       reinterpret_cast<void**>(&orig_IslandAreaMgr_getAreaID));
         LOGI("DobbyHook IslandAreaManager.getAreaID ret=%d", retIslandArea);
         */
+                int retChangeParty = DobbyHook(reinterpret_cast<void*>(base + kRvaChangePartyOnlyArea),
+                                       reinterpret_cast<void*>(hook_ChangePartyOnlyArea),
+                                       reinterpret_cast<void**>(&orig_ChangePartyOnlyArea));
+        LOGI("DobbyHook ChangePartyOnlyArea ret=%d", retChangeParty);
+
+        int retCreateParty = DobbyHook(reinterpret_cast<void*>(base + kRvaCreatePartyOnlyArea),
+                                       reinterpret_cast<void*>(hook_CreatePartyOnlyArea),
+                                       reinterpret_cast<void**>(&orig_CreatePartyOnlyArea));
+        LOGI("DobbyHook CreatePartyOnlyArea ret=%d", retCreateParty);
+
+        int retReturnSave = DobbyHook(reinterpret_cast<void*>(base + kRvaReturnToSavePoint),
+                                      reinterpret_cast<void*>(hook_ReturnToSavePoint),
+                                      reinterpret_cast<void**>(&orig_ReturnToSavePoint));
+        LOGI("DobbyHook ReturnToSavePoint ret=%d", retReturnSave);
+        
     }
 #endif
     LOGI("Game hooks done");
