@@ -49,17 +49,15 @@ constexpr uintptr_t kRvaCommonCalcSkillDelayTime  = 0x24961C0; // SkillManager$$
 constexpr uintptr_t kRvaGetSkillMotion            = 0x24B5150; // SkillManager$$getSkillMotion
 constexpr uintptr_t kRvaGetCastTime               = 0x249394C; // SkillManager$$getCastTime
 
-// Probe RVA (log-only untuk uji urutan scene / defeat / exit)
-constexpr uintptr_t kRvaProcessMonsterDefeated    = 0x2153CE0; // NativeConnection$$ProcessMonsterDefeated
-constexpr uintptr_t kRvaClientOnlyChangeArea      = 0x210F294; // NativeConnection$$clientOnlyChangeArea (34659828)
-constexpr uintptr_t kRvaFindBossFieldOverrideBGM  = 0x210A7BC; // NativeConnection$$FindBossFieldOverrideBGMId (34640572)
-constexpr uintptr_t kRvaRequestReturnAreaIDAsync  = 0x2097700; // ClientSocket$$RequestReturnAreaIDAsync (34172832)
-constexpr uintptr_t kRvaRecvRequestReturnAreaID   = 0x20887C4; // ClientSocket$$ReceiveRequestReturnAreaID (34111684)
-constexpr uintptr_t kRvaRecvClientOnlyChangeArea  = 0x20888C0; // ClientSocket$$ReceiveClientOnlyChangeArea (34111936)
-
-constexpr uintptr_t kRvaReqPartyOnlyAreaOriginalID = 0x213878C; // NativeConnection$$requestPartyOnlyAreaOriginalID
-constexpr uintptr_t kRvaReqPartyOnlyAreaReturnID   = 0x2138804; // NativeConnection$$requestPartyOnlyAreaReturnID
-constexpr uintptr_t kRvaReqPartyOnlyAreaInfo       = 0x213887C; // NativeConnection$$requestPartyOnlyAreaInfo
+// Probe RVA baru (log-only untuk melacak masuk area boss -> boss mati -> keluar area)
+constexpr uintptr_t kRvaMonsterDeadPush           = 0x2390514; // FromJNI.NativeMonsterManager$$MonsterDeadPush
+constexpr uintptr_t kRvaBattleLogMonsterDead      = 0x231D254; // Graphic.DebugDraw.BattleLogManager$$MonsterDead
+constexpr uintptr_t kRvaDebugDrawMonsterDead      = 0x231D234; // Graphic.DebugDraw$$MonsterDead
+constexpr uintptr_t kRvaIsPartyOnlyAreaID         = 0x28B1134; // Area.AreaManager$$isPartyOnlyAreaID
+constexpr uintptr_t kRvaSetPartyOnlyRetAreaID     = 0x28B1124; // Area.AreaManager$$setPartyOnlyAreaRetAreaID
+constexpr uintptr_t kRvaSetForceChangeAreaPkt    = 0x2363A24; // FromJNI.Customer$$setForceChangeAreaPacket
+constexpr uintptr_t kRvaClientSocketChangeArea    = 0x208DA84; // Network.ClientSocket$$ChangeArea
+constexpr uintptr_t kRvaSetExceptionalMapDrawPos  = 0x25214A8; // Connection.ConnectionVar$$SetExceptionalAdjustMapDrawPosition
 
 NVGcontext* g_vg = nullptr;
 int g_font = -1;
@@ -100,16 +98,14 @@ float (*orig_CommonCalcSkillDelayTime)(void* instance) = nullptr;
 int (*orig_getSkillMotion)(void* instance, int skillID) = nullptr;
 int (*orig_getCastTime)(void* instance, void* skill, int useSspd) = nullptr;
 
-void (*orig_ProcessMonsterDefeated)(void* instance, int32_t playerUuid, int32_t monsterUuid) = nullptr;
-void (*orig_ClientOnlyChangeArea)(void* instance, int32_t a1, int32_t a2, int32_t a3) = nullptr;
-int32_t (*orig_FindBossFieldOverrideBGMId)(void* instance) = nullptr;
-void* (*orig_RequestReturnAreaIDAsync)(void* instance, int32_t a1) = nullptr;
-void (*orig_RecvRequestReturnAreaID)(void* instance, void* packet) = nullptr;
-void (*orig_RecvClientOnlyChangeArea)(void* instance, void* packet) = nullptr;
-
-void (*orig_ReqPartyOnlyAreaOriginalID)(void* instance) = nullptr;
-void (*orig_ReqPartyOnlyAreaReturnID)(void* instance) = nullptr;
-void (*orig_ReqPartyOnlyAreaInfo)(void* instance) = nullptr;
+void (*orig_MonsterDeadPush)(void* instance) = nullptr;
+void (*orig_BattleLogMonsterDead)(void* instance) = nullptr;
+void (*orig_DebugDrawMonsterDead)(void* instance) = nullptr;
+bool (*orig_IsPartyOnlyAreaID)(void* instance, int32_t areaID) = nullptr;
+void (*orig_SetPartyOnlyRetAreaID)(void* instance, int32_t areaID) = nullptr;
+void (*orig_SetForceChangeAreaPkt)(void* instance, void* packet) = nullptr;
+void (*orig_ClientSocketChangeArea)(void* instance, int32_t areaID) = nullptr;
+void (*orig_SetExceptionalMapDrawPos)(void* instance, int32_t areaID) = nullptr;
 
 bool isLibraryLoaded(const char* name) {
     FILE* fp = std::fopen("/proc/self/maps", "r");
@@ -268,50 +264,45 @@ bool call_set_warp(int32_t areaID, int32_t warpX, int32_t warpZ) {
 #endif
 }
 
-void hook_ProcessMonsterDefeated(void* instance, int32_t playerUuid, int32_t monsterUuid) {
-    LOGI("PROBE ProcessMonsterDefeated inst=%p player=%d mob=%d", instance, playerUuid, monsterUuid);
-    if (orig_ProcessMonsterDefeated) orig_ProcessMonsterDefeated(instance, playerUuid, monsterUuid);
+void hook_MonsterDeadPush(void* instance) {
+    LOGI("PROBE MonsterDeadPush inst=%p", instance);
+    if (orig_MonsterDeadPush) orig_MonsterDeadPush(instance);
 }
 
-void hook_ClientOnlyChangeArea(void* instance, int32_t a1, int32_t a2, int32_t a3) {
-    LOGI("PROBE clientOnlyChangeArea inst=%p a1=%d a2=%d a3=%d", instance, a1, a2, a3);
-    if (orig_ClientOnlyChangeArea) orig_ClientOnlyChangeArea(instance, a1, a2, a3);
+void hook_BattleLogMonsterDead(void* instance) {
+    LOGI("PROBE BattleLogManager.MonsterDead inst=%p", instance);
+    if (orig_BattleLogMonsterDead) orig_BattleLogMonsterDead(instance);
 }
 
-int32_t hook_FindBossFieldOverrideBGMId(void* instance) {
-    int32_t r = orig_FindBossFieldOverrideBGMId ? orig_FindBossFieldOverrideBGMId(instance) : 0;
-    LOGI("PROBE FindBossFieldOverrideBGMId inst=%p -> %d", instance, r);
-    return r;
+void hook_DebugDrawMonsterDead(void* instance) {
+    LOGI("PROBE DebugDraw.MonsterDead inst=%p", instance);
+    if (orig_DebugDrawMonsterDead) orig_DebugDrawMonsterDead(instance);
 }
 
-void* hook_RequestReturnAreaIDAsync(void* instance, int32_t a1) {
-    LOGI("PROBE RequestReturnAreaIDAsync inst=%p a1=%d", instance, a1);
-    return orig_RequestReturnAreaIDAsync ? orig_RequestReturnAreaIDAsync(instance, a1) : nullptr;
+bool hook_IsPartyOnlyAreaID(void* instance, int32_t areaID) {
+    bool res = orig_IsPartyOnlyAreaID ? orig_IsPartyOnlyAreaID(instance, areaID) : false;
+    LOGI("PROBE isPartyOnlyAreaID inst=%p areaID=%d -> %d", instance, areaID, res ? 1 : 0);
+    return res;
 }
 
-void hook_RecvRequestReturnAreaID(void* instance, void* packet) {
-    LOGI("PROBE ReceiveRequestReturnAreaID inst=%p pkt=%p", instance, packet);
-    if (orig_RecvRequestReturnAreaID) orig_RecvRequestReturnAreaID(instance, packet);
+void hook_SetPartyOnlyRetAreaID(void* instance, int32_t areaID) {
+    LOGI("PROBE setPartyOnlyAreaRetAreaID inst=%p areaID=%d", instance, areaID);
+    if (orig_SetPartyOnlyRetAreaID) orig_SetPartyOnlyRetAreaID(instance, areaID);
 }
 
-void hook_RecvClientOnlyChangeArea(void* instance, void* packet) {
-    LOGI("PROBE ReceiveClientOnlyChangeArea inst=%p pkt=%p", instance, packet);
-    if (orig_RecvClientOnlyChangeArea) orig_RecvClientOnlyChangeArea(instance, packet);
+void hook_SetForceChangeAreaPkt(void* instance, void* packet) {
+    LOGI("PROBE setForceChangeAreaPacket inst=%p pkt=%p", instance, packet);
+    if (orig_SetForceChangeAreaPkt) orig_SetForceChangeAreaPkt(instance, packet);
 }
 
-void hook_ReqPartyOnlyAreaOriginalID(void* instance) {
-    LOGI("PROBE requestPartyOnlyAreaOriginalID inst=%p", instance);
-    if (orig_ReqPartyOnlyAreaOriginalID) orig_ReqPartyOnlyAreaOriginalID(instance);
+void hook_ClientSocketChangeArea(void* instance, int32_t areaID) {
+    LOGI("PROBE ClientSocket.ChangeArea inst=%p areaID=%d", instance, areaID);
+    if (orig_ClientSocketChangeArea) orig_ClientSocketChangeArea(instance, areaID);
 }
 
-void hook_ReqPartyOnlyAreaReturnID(void* instance) {
-    LOGI("PROBE requestPartyOnlyAreaReturnID inst=%p", instance);
-    if (orig_ReqPartyOnlyAreaReturnID) orig_ReqPartyOnlyAreaReturnID(instance);
-}
-
-void hook_ReqPartyOnlyAreaInfo(void* instance) {
-    LOGI("PROBE requestPartyOnlyAreaInfo inst=%p", instance);
-    if (orig_ReqPartyOnlyAreaInfo) orig_ReqPartyOnlyAreaInfo(instance);
+void hook_SetExceptionalMapDrawPos(void* instance, int32_t areaID) {
+    LOGI("PROBE SetExceptionalAdjustMapDrawPosition inst=%p areaID=%d", instance, areaID);
+    if (orig_SetExceptionalMapDrawPos) orig_SetExceptionalMapDrawPos(instance, areaID);
 }
 
 void hook_MonsterToAttack(void* instance, int monsterID, int skillID) {
@@ -678,50 +669,45 @@ void* gameHookThread(void*) {
                                     reinterpret_cast<void**>(&orig_getCastTime));
         LOGI("DobbyHook getCastTime ret=%d", retCastTime);
 
-        int retDefeated = DobbyHook(reinterpret_cast<void*>(base + kRvaProcessMonsterDefeated),
-                                    reinterpret_cast<void*>(hook_ProcessMonsterDefeated),
-                                    reinterpret_cast<void**>(&orig_ProcessMonsterDefeated));
-        LOGI("DobbyHook ProcessMonsterDefeated ret=%d", retDefeated);
+        int retDeadPush = DobbyHook(reinterpret_cast<void*>(base + kRvaMonsterDeadPush),
+                                    reinterpret_cast<void*>(hook_MonsterDeadPush),
+                                    reinterpret_cast<void**>(&orig_MonsterDeadPush));
+        LOGI("DobbyHook MonsterDeadPush ret=%d", retDeadPush);
 
-        int retClientArea = DobbyHook(reinterpret_cast<void*>(base + kRvaClientOnlyChangeArea),
-                                      reinterpret_cast<void*>(hook_ClientOnlyChangeArea),
-                                      reinterpret_cast<void**>(&orig_ClientOnlyChangeArea));
-        LOGI("DobbyHook clientOnlyChangeArea ret=%d", retClientArea);
+        int retBattleDead = DobbyHook(reinterpret_cast<void*>(base + kRvaBattleLogMonsterDead),
+                                      reinterpret_cast<void*>(hook_BattleLogMonsterDead),
+                                      reinterpret_cast<void**>(&orig_BattleLogMonsterDead));
+        LOGI("DobbyHook BattleLogManager.MonsterDead ret=%d", retBattleDead);
 
-        int retBossBgm = DobbyHook(reinterpret_cast<void*>(base + kRvaFindBossFieldOverrideBGM),
-                                   reinterpret_cast<void*>(hook_FindBossFieldOverrideBGMId),
-                                   reinterpret_cast<void**>(&orig_FindBossFieldOverrideBGMId));
-        LOGI("DobbyHook FindBossFieldOverrideBGMId ret=%d", retBossBgm);
+        int retDrawDead = DobbyHook(reinterpret_cast<void*>(base + kRvaDebugDrawMonsterDead),
+                                    reinterpret_cast<void*>(hook_DebugDrawMonsterDead),
+                                    reinterpret_cast<void**>(&orig_DebugDrawMonsterDead));
+        LOGI("DobbyHook DebugDraw.MonsterDead ret=%d", retDrawDead);
 
-        int retReqRet = DobbyHook(reinterpret_cast<void*>(base + kRvaRequestReturnAreaIDAsync),
-                                  reinterpret_cast<void*>(hook_RequestReturnAreaIDAsync),
-                                  reinterpret_cast<void**>(&orig_RequestReturnAreaIDAsync));
-        LOGI("DobbyHook RequestReturnAreaIDAsync ret=%d", retReqRet);
+        int retPartyId = DobbyHook(reinterpret_cast<void*>(base + kRvaIsPartyOnlyAreaID),
+                                   reinterpret_cast<void*>(hook_IsPartyOnlyAreaID),
+                                   reinterpret_cast<void**>(&orig_IsPartyOnlyAreaID));
+        LOGI("DobbyHook isPartyOnlyAreaID ret=%d", retPartyId);
 
-        int retRecvRet = DobbyHook(reinterpret_cast<void*>(base + kRvaRecvRequestReturnAreaID),
-                                   reinterpret_cast<void*>(hook_RecvRequestReturnAreaID),
-                                   reinterpret_cast<void**>(&orig_RecvRequestReturnAreaID));
-        LOGI("DobbyHook ReceiveRequestReturnAreaID ret=%d", retRecvRet);
+        int retPartyRet = DobbyHook(reinterpret_cast<void*>(base + kRvaSetPartyOnlyRetAreaID),
+                                    reinterpret_cast<void*>(hook_SetPartyOnlyRetAreaID),
+                                    reinterpret_cast<void**>(&orig_SetPartyOnlyRetAreaID));
+        LOGI("DobbyHook setPartyOnlyAreaRetAreaID ret=%d", retPartyRet);
 
-        int retRecvClient = DobbyHook(reinterpret_cast<void*>(base + kRvaRecvClientOnlyChangeArea),
-                                      reinterpret_cast<void*>(hook_RecvClientOnlyChangeArea),
-                                      reinterpret_cast<void**>(&orig_RecvClientOnlyChangeArea));
-        LOGI("DobbyHook ReceiveClientOnlyChangeArea ret=%d", retRecvClient);
+        int retForceArea = DobbyHook(reinterpret_cast<void*>(base + kRvaSetForceChangeAreaPkt),
+                                     reinterpret_cast<void*>(hook_SetForceChangeAreaPkt),
+                                     reinterpret_cast<void**>(&orig_SetForceChangeAreaPkt));
+        LOGI("DobbyHook setForceChangeAreaPacket ret=%d", retForceArea);
 
-        int retPartyOrig = DobbyHook(reinterpret_cast<void*>(base + kRvaReqPartyOnlyAreaOriginalID),
-                                     reinterpret_cast<void*>(hook_ReqPartyOnlyAreaOriginalID),
-                                     reinterpret_cast<void**>(&orig_ReqPartyOnlyAreaOriginalID));
-        LOGI("DobbyHook requestPartyOnlyAreaOriginalID ret=%d", retPartyOrig);
+        int retSockArea = DobbyHook(reinterpret_cast<void*>(base + kRvaClientSocketChangeArea),
+                                    reinterpret_cast<void*>(hook_ClientSocketChangeArea),
+                                    reinterpret_cast<void**>(&orig_ClientSocketChangeArea));
+        LOGI("DobbyHook ClientSocket.ChangeArea ret=%d", retSockArea);
 
-        int retPartyRet = DobbyHook(reinterpret_cast<void*>(base + kRvaReqPartyOnlyAreaReturnID),
-                                    reinterpret_cast<void*>(hook_ReqPartyOnlyAreaReturnID),
-                                    reinterpret_cast<void**>(&orig_ReqPartyOnlyAreaReturnID));
-        LOGI("DobbyHook requestPartyOnlyAreaReturnID ret=%d", retPartyRet);
-
-        int retPartyInfo = DobbyHook(reinterpret_cast<void*>(base + kRvaReqPartyOnlyAreaInfo),
-                                     reinterpret_cast<void*>(hook_ReqPartyOnlyAreaInfo),
-                                     reinterpret_cast<void**>(&orig_ReqPartyOnlyAreaInfo));
-        LOGI("DobbyHook requestPartyOnlyAreaInfo ret=%d", retPartyInfo);
+        int retMapDraw = DobbyHook(reinterpret_cast<void*>(base + kRvaSetExceptionalMapDrawPos),
+                                   reinterpret_cast<void*>(hook_SetExceptionalMapDrawPos),
+                                   reinterpret_cast<void**>(&orig_SetExceptionalMapDrawPos));
+        LOGI("DobbyHook SetExceptionalAdjustMapDrawPosition ret=%d", retMapDraw);
     }
 #endif
     LOGI("Game hooks done");
