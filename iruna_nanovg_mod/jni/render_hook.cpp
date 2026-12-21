@@ -767,7 +767,7 @@ void* gameHookThread(void*) {
                                    reinterpret_cast<void**>(&orig_SetExceptionalMapDrawPos));
         LOGI("DobbyHook SetExceptionalAdjustMapDrawPosition ret=%d", retMapDraw);
 
-        int retAreaMgr = DobbyHook(reinterpret_cast<void*>(base + kRvaAreaMgrGetAreaID),
+        /*int retAreaMgr = DobbyHook(reinterpret_cast<void*>(base + kRvaAreaMgrGetAreaID),
                                    reinterpret_cast<void*>(hook_AreaMgr_getAreaID),
                                    reinterpret_cast<void**>(&orig_AreaMgr_getAreaID));
         LOGI("DobbyHook AreaManager.getAreaID ret=%d", retAreaMgr);
@@ -786,6 +786,7 @@ void* gameHookThread(void*) {
                                       reinterpret_cast<void*>(hook_IslandAreaMgr_getAreaID),
                                       reinterpret_cast<void**>(&orig_IslandAreaMgr_getAreaID));
         LOGI("DobbyHook IslandAreaManager.getAreaID ret=%d", retIslandArea);
+        */
     }
 #endif
     LOGI("Game hooks done");
