@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include "nanovg.h"
 
 struct MenuState {
@@ -7,13 +8,18 @@ struct MenuState {
     bool minimized = false;
     int activeTab = 0; // 0: Main, 1: Warp, 2: Misc, 3: Info
 
-    // Auth / Login Gate
+    // Auth / Login Gate (Online Supabase + Auto-Login)
     bool loggedIn = false;
     bool requestKeyboard = false;
+    bool requestOnlineVerify = false;     // Dibaca TouchBridge untuk trigger HTTP POST ke Supabase
+    bool requestClearSavedAuth = false;   // Dibaca TouchBridge untuk hapus key tersimpan saat expired
+    bool authChecking = false;            // Sedang menunggu balasan server
+    int64_t authExpiresAtMs = 0;          // Waktu expired dari server (epoch ms)
     char keyInput[64] = "";
     int keyLen = 0;
     char authStatus[96] = "Masukkan key untuk masuk";
     bool authError = false;
+
     // 1. Main
     bool skillDelay = false;
     bool itemDelay = false;
@@ -56,5 +62,7 @@ struct MenuState {
 void initDefaultMenu(MenuState& state);
 void setMenuKeyInput(MenuState& state, const char* key);
 bool verifyMenuLogin(MenuState& state);
+void setMenuAuthResult(MenuState& state, bool ok, const char* message, int64_t expiresAtMs);
+bool checkMenuAuthExpiry(MenuState& state, int64_t nowMs);
 void onTouchEvent(MenuState& state, int action, float x, float y);
 void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, int font);
