@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <android/log.h>
 
 #include "nanovg.h"
@@ -22,30 +23,18 @@
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "IRUNA_NVG", __VA_ARGS__)
 
-// Fokus utama: 1 = AreaManager.getAreaID (0x28A84D4)
-// Opsi cadangan (belum diaktifkan):
-// 0 = OFF (aman)
-// 2 = PartyOnlyAreaInfo.getAreaID (0x28BAD98)
-// 3 = AreaManager.getPartyOnlyAreaRetAreaID (0x28B112C)
-// 4 = IslandAreaManager.getAreaID (0x22029BC)
 #ifndef READONLY_AREA_PROBE_MODE
 #define READONLY_AREA_PROBE_MODE 1
 #endif
 
-// 0 = SAFE MODE (log-only, tidak memanggil call_set_warp otomatis)
-// 1 = ARMED RE-ENTRY (memanggil call_set_warp ke lastBossAreaId setelah kembali ke retArea)
 #ifndef BOSS_LOOP_REENTRY_ENABLED
 #define BOSS_LOOP_REENTRY_ENABLED 1
 #endif
 
-// 0 = OFF
-// 1 = LOG-ONLY warp/change-area audit probes (dari warp_audit.txt)
 #ifndef WARP_AUDIT_PROBE_MODE
 #define WARP_AUDIT_PROBE_MODE 1
 #endif
 
-// 0 = OFF
-// 1 = Extra log-only probes for already-declared warp_audit RVAs + flush diagnostics
 #ifndef NPC_BUTTON_PROBE_MODE
 #define NPC_BUTTON_PROBE_MODE 0
 #endif
@@ -64,70 +53,66 @@ constexpr int32_t TARGET_WARP9_AREA_ID = 80010;
 constexpr int32_t TARGET_WARP9_X       = 5000;
 constexpr int32_t TARGET_WARP9_Z       = 5000;
 
-constexpr uint64_t BOSS_LOOP_DELAY_MS        = 1500ULL;
-constexpr uint64_t BOSS_LOOP_COOLDOWN_MS     = 2500ULL;
+constexpr uint64_t BOSS_LOOP_DELAY_MS         = 1500ULL;
+constexpr uint64_t BOSS_LOOP_COOLDOWN_MS      = 2500ULL;
 constexpr uint64_t BOSS_LOOP_REENTRY_DELAY_MS = 2000ULL;
 constexpr uint64_t TRANSIT_SETTLE_WINDOW_MS   = 2500ULL;
 constexpr uint64_t BOSS_LOOP_REENTRY_GAP_MS   = 3000ULL;
-constexpr int32_t  BOSS_LOOP_REENTRY_WARP_X  = 5000;
-constexpr int32_t  BOSS_LOOP_REENTRY_WARP_Z  = 5000;
+constexpr int32_t  BOSS_LOOP_REENTRY_WARP_X   = 5000;
+constexpr int32_t  BOSS_LOOP_REENTRY_WARP_Z   = 5000;
 constexpr uint64_t REENTRY_SETTLE_AFTER_AREA_MS = 1500ULL;
 constexpr uint64_t CHANGE_AREA_INFLIGHT_TTL_MS  = 8000ULL;
-constexpr int      BOSS_LOOP_MAX_REENTRY_ATTEMPTS = 0; // 0 = unlimited
+constexpr int      BOSS_LOOP_MAX_REENTRY_ATTEMPTS = 0;
 
-// RVA libil2cpp.so (arm64-v8a)
 constexpr uintptr_t kRvaPlayerGetInstance         = 0x21B6B58;
 constexpr uintptr_t kRvaPlayerMove                = 0x21CD930;
 constexpr uintptr_t kRvaSetWarp                   = 0x28D42C4;
 constexpr uintptr_t kRvaMonsterToAttack           = 0x208CB84;
 constexpr uintptr_t kRvaSkillUse                  = 0x208CBFC;
 
-constexpr uintptr_t kRvaSetItemDelay              = 0x21AC938; // Player$$setItemDelay
-constexpr uintptr_t kRvaGetDelayTime              = 0x24950F4; // SkillManager$$getDelayTime
-constexpr uintptr_t kRvaCalcDelayTime             = 0x2496068; // SkillManager$$CalcDelayTime
-constexpr uintptr_t kRvaCommonCalcSkillDelayTime  = 0x24961C0; // SkillManager$$CommonCalculateSkillDelayTime
-constexpr uintptr_t kRvaGetSkillMotion            = 0x24B5150; // SkillManager$$getSkillMotion
-constexpr uintptr_t kRvaGetCastTime               = 0x249394C; // SkillManager$$getCastTime
-constexpr uintptr_t kRvaPlayerIsCasting           = 0x21B53C4; // Player$$IsCasting
-constexpr uintptr_t kRvaPlayerUpdateCasting       = 0x21A1A20; // Player$$UpdateCasting
-constexpr uintptr_t kRvaBarMgrGetBarDraw          = 0x231567C; // BarManager$$getbarDraw
-constexpr uintptr_t kRvaPlayerResetSkillDelay     = 0x21B44DC; // Player$$ResetSkillDelay
-constexpr uintptr_t kRvaPlayerResetSkillCast      = 0x21B4FC4; // Player$$ResetSkillCast
-constexpr uintptr_t kRvaPlayerGetDelayBarDraw    = 0x219F428; // Player$$getDelayBarDraw
+constexpr uintptr_t kRvaSetItemDelay              = 0x21AC938;
+constexpr uintptr_t kRvaGetDelayTime              = 0x24950F4;
+constexpr uintptr_t kRvaCalcDelayTime             = 0x2496068;
+constexpr uintptr_t kRvaCommonCalcSkillDelayTime  = 0x24961C0;
+constexpr uintptr_t kRvaGetSkillMotion            = 0x24B5150;
+constexpr uintptr_t kRvaGetCastTime               = 0x249394C;
+constexpr uintptr_t kRvaPlayerIsCasting           = 0x21B53C4;
+constexpr uintptr_t kRvaPlayerUpdateCasting       = 0x21A1A20;
+constexpr uintptr_t kRvaBarMgrGetBarDraw          = 0x231567C;
+constexpr uintptr_t kRvaPlayerResetSkillDelay     = 0x21B44DC;
+constexpr uintptr_t kRvaPlayerResetSkillCast      = 0x21B4FC4;
+constexpr uintptr_t kRvaPlayerGetDelayBarDraw    = 0x219F428;
 
-// Probe RVA defeat / map draw (log-only)
-constexpr uintptr_t kRvaMonsterDeadPush           = 0x2390514; // FromJNI.NativeMonsterManager$$MonsterDeadPush
-constexpr uintptr_t kRvaBattleLogMonsterDead      = 0x231D254; // Graphic.DebugDraw.BattleLogManager$$MonsterDead
-constexpr uintptr_t kRvaDebugDrawMonsterDead      = 0x231D234; // Graphic.DebugDraw$$MonsterDead
-constexpr uintptr_t kRvaSetExceptionalMapDrawPos  = 0x25214A8; // Connection.ConnectionVar$$SetExceptionalAdjustMapDrawPosition
+constexpr uintptr_t kRvaMonsterDeadPush           = 0x2390514;
+constexpr uintptr_t kRvaBattleLogMonsterDead      = 0x231D254;
+constexpr uintptr_t kRvaDebugDrawMonsterDead      = 0x231D234;
+constexpr uintptr_t kRvaSetExceptionalMapDrawPos  = 0x25214A8;
 
-// Read-only Area ID probes (opsi 2-4 disiapkan untuk uji lanjutan bila perlu)
-constexpr uintptr_t kRvaAreaMgrGetAreaID          = 0x28A84D4; // Area.AreaManager$$getAreaID
-constexpr uintptr_t kRvaAreaMgrGetPartyRetAreaID  = 0x28B112C; // Area.AreaManager$$getPartyOnlyAreaRetAreaID
-constexpr uintptr_t kRvaPartyAreaInfoGetAreaID    = 0x28BAD98; // Area.PartyOnlyAreaInfo$$getAreaID
-constexpr uintptr_t kRvaIslandAreaMgrGetAreaID    = 0x22029BC; // Island.IslandAreaManager$$getAreaID
+constexpr uintptr_t kRvaAreaMgrGetAreaID          = 0x28A84D4;
+constexpr uintptr_t kRvaAreaMgrGetPartyRetAreaID  = 0x28B112C;
+constexpr uintptr_t kRvaPartyAreaInfoGetAreaID    = 0x28BAD98;
+constexpr uintptr_t kRvaIslandAreaMgrGetAreaID    = 0x22029BC;
 
-// Probe transisi aktif (log-only)
-constexpr uintptr_t kRvaWarpProcess               = 0x28D4898; // ScriptManager$$WarpProcess
+constexpr uintptr_t kRvaWarpProcess               = 0x28D4898;
 
-// Probe tambahan dari warp_audit.txt (log-only)
-constexpr uintptr_t kRvaClientOnlyChangeArea      = 0x210DDF4; // NativeConnection$$clientOnlyChangeArea
-constexpr uintptr_t kRvaRecieveChangeArea         = 0x20876C0; // ClientSocket$$RecieveChangeArea
-constexpr uintptr_t kRvaRecieveForceChangeArea    = 0x2087DC8; // ClientSocket$$RecieveForceChangeArea
-constexpr uintptr_t kRvaClientSocketChangeArea    = 0x208DA84; // ClientSocket$$ChangeArea
-constexpr uintptr_t kRvaPlayerMoveWarp            = 0x21B2A94; // Player$$moveWarp
-constexpr uintptr_t kRvaPlayerCheckWarp           = 0x21B23C4; // Player$$checkWarp
-constexpr uintptr_t kRvaGetWarpBeforePosition     = 0x24B5508; // SkillManager$$getWarpBeforePosition
-constexpr uintptr_t kRvaReturnToSavePoint         = 0x28B0C70; // AreaManager$$ReturnToSavePoint
-constexpr uintptr_t kRvaAreaMgrGetAreaName        = 0x28B0274; // AreaManager$$getAreaName
-constexpr uintptr_t kRvaAreaMgrIsBattleField      = 0x28B0574; // AreaManager$$isBattleField
-constexpr uintptr_t kRvaChangeAreaPacketImport    = 0x20B3984; // ChangeAreaPacket$$Import
-constexpr uintptr_t kRvaClientOnlyPacketImport    = 0x20B6120; // ClientOnlyChangeAreaPacket$$Import
+constexpr uintptr_t kRvaClientOnlyChangeArea      = 0x210DDF4;
+constexpr uintptr_t kRvaRecieveChangeArea         = 0x20876C0;
+constexpr uintptr_t kRvaRecieveForceChangeArea    = 0x2087DC8;
+constexpr uintptr_t kRvaClientSocketChangeArea    = 0x208DA84;
+constexpr uintptr_t kRvaPlayerMoveWarp            = 0x21B2A94;
+constexpr uintptr_t kRvaPlayerCheckWarp           = 0x21B23C4;
+constexpr uintptr_t kRvaGetWarpBeforePosition     = 0x24B5508;
+constexpr uintptr_t kRvaReturnToSavePoint         = 0x28B0C70;
+constexpr uintptr_t kRvaAreaMgrGetAreaName        = 0x28B0274;
+constexpr uintptr_t kRvaAreaMgrIsBattleField      = 0x28B0574;
+constexpr uintptr_t kRvaChangeAreaPacketImport    = 0x20B3984;
+constexpr uintptr_t kRvaClientOnlyPacketImport    = 0x20B6120;
 
 NVGcontext* g_vg = nullptr;
 int g_font = -1;
 bool g_inited = false;
 MenuState g_menu;
+pthread_mutex_t g_menuMutex = PTHREAD_MUTEX_INITIALIZER;
 
 std::atomic<int> g_lastSeenWarpId{-1};
 std::atomic<int> g_pendingWarpId{-1};
@@ -144,7 +129,6 @@ std::atomic<int32_t> g_lastBossWarpZ{0};
 std::atomic<bool> g_hasBossWarpCoords{false};
 std::atomic<bool> g_warpJustExecuted{false};
 
-// Captured ClientSocket.ChangeArea data (jalur utama masuk/keluar area boss)
 std::atomic<uintptr_t> g_lastClientSocketInst{0};
 std::atomic<int32_t>   g_lastChangeAreaId{-1};
 std::atomic<int32_t>   g_lastChangeAreaX{0};
@@ -155,7 +139,6 @@ std::atomic<int32_t>   g_lastBossChangeAreaX{0};
 std::atomic<int32_t>   g_lastBossChangeAreaZ{0};
 std::atomic<bool>      g_hasBossChangeAreaCoords{false};
 
-// Dedicated store terpisah untuk boss terakhir (pola mirip hook_setWarp)
 std::atomic<uintptr_t> g_bossWarpStoreInst{0};
 std::atomic<int32_t>   g_bossWarpStoreAreaId{-1};
 std::atomic<int32_t>   g_bossWarpStoreX{0};
@@ -271,7 +254,6 @@ int32_t (*orig_IslandAreaMgr_getAreaID)(void* instance) = nullptr;
 
 void (*orig_WarpProcess)(void* instance) = nullptr;
 
-// Original pointers untuk probe warp_audit.txt
 void (*orig_ClientOnlyChangeArea)(void* instance, int32_t areaID, int32_t x, int32_t z) = nullptr;
 void (*orig_RecieveChangeArea)(void* instance, void* packet) = nullptr;
 void (*orig_RecieveForceChangeArea)(void* instance, void* packet) = nullptr;
@@ -284,6 +266,16 @@ bool (*orig_PlayerCheckWarp)(void* instance) = nullptr;
 void* (*orig_GetWarpBeforePosition)(void* instance) = nullptr;
 void* (*orig_AreaMgr_getAreaName)(void* instance) = nullptr;
 bool (*orig_AreaMgr_isBattleField)(void* instance) = nullptr;
+
+struct MenuLock {
+    MenuLock() { pthread_mutex_lock(&g_menuMutex); }
+    ~MenuLock() { pthread_mutex_unlock(&g_menuMutex); }
+};
+
+bool isLoggedInLocked() {
+    MenuLock lock;
+    return g_menu.loggedIn;
+}
 
 uint64_t nowMonotonicMs() {
     struct timespec ts{};
@@ -389,6 +381,8 @@ void sync_player_fields(void* instance) {
                  static_cast<unsigned long long>(addr));
         }
     }
+
+    if (!isLoggedInLocked()) return;
 
     if (g_playerIsFly.load(std::memory_order_acquire)) {
         apply_player_is_fly(instance, true);
@@ -563,7 +557,6 @@ int32_t hook_AreaMgr_getAreaID(void* instance) {
         int32_t candTransit = g_candidateTransitAreaId.load(std::memory_order_acquire);
         bool inExit = g_inExitTransition.load(std::memory_order_acquire);
 
-        // Pelacakan transit dinamis (tanpa hardcode ID transit tertentu)
         if (bossArea > 0 && prev == bossArea && areaId > 0 && areaId != bossArea) {
             g_candidateTransitAreaId.store(areaId, std::memory_order_release);
             g_candidateTransitSinceMs.store(now, std::memory_order_release);
@@ -578,7 +571,6 @@ int32_t hook_AreaMgr_getAreaID(void* instance) {
             g_exitedViaTransit.store(false, std::memory_order_release);
         }
 
-        // Catat area asal sebelum masuk ke area boss (bukan boss & bukan kandidat transit aktif)
         int32_t curCand = g_candidateTransitAreaId.load(std::memory_order_acquire);
         if (areaId > 0 && areaId != curCand && (bossArea <= 0 || areaId != bossArea) &&
             !g_inExitTransition.load(std::memory_order_acquire)) {
@@ -586,7 +578,7 @@ int32_t hook_AreaMgr_getAreaID(void* instance) {
         }
 
         bool defeated = g_bossDefeatCount.load(std::memory_order_acquire) > 0;
-        bool loopOn = g_bossLoopEnabled.load(std::memory_order_acquire);
+        bool loopOn = g_bossLoopEnabled.load(std::memory_order_acquire) && isLoggedInLocked();
         bool exitedTransit = g_exitedViaTransit.load(std::memory_order_acquire);
         bool stillInExit = g_inExitTransition.load(std::memory_order_acquire);
 
@@ -706,10 +698,6 @@ void hook_ClientSocketChangeArea(void* instance, int32_t areaID, int32_t x, int3
         int idx = g_caHistIdx.fetch_add(1, std::memory_order_acq_rel);
         g_caHist[idx % kChangeAreaHistCap] = ChangeAreaRecord{addr, areaID, x, z};
     }
-    bool isBossEntry = (bossArea > 0 && areaID == bossArea) ||
-                       (areaID > 0 && areaID == g_lastChangeAreaId.load(std::memory_order_acquire) &&
-                        curArea > 0 && curArea != areaID && bossArea <= 0);
-    (void)isBossEntry;
     if (valid && bossArea > 0 && areaID == bossArea) {
         g_lastBossChangeAreaInst.store(addr, std::memory_order_release);
         g_lastBossChangeAreaId.store(areaID, std::memory_order_release);
@@ -745,8 +733,6 @@ void hook_ClientOnlyChangeAreaPacketImport(void* instance, void* stream) {
     if (orig_ClientOnlyChangeAreaPacketImport) orig_ClientOnlyChangeAreaPacketImport(instance, stream);
     log_change_area_packet_fields("ClientOnlyChangeAreaPacket.Import", instance);
 }
-
-
 #endif
 
 void hook_MonsterDeadPush(void* instance) {
@@ -758,7 +744,7 @@ void hook_BattleLogMonsterDead(void* instance) {
     int32_t curArea = g_lastAreaMgrId.load(std::memory_order_acquire);
     LOGI("PROBE BattleLogManager.MonsterDead inst=%p areaMgr=%d", instance, curArea);
     if (orig_BattleLogMonsterDead) orig_BattleLogMonsterDead(instance);
-    if (!g_bossLoopEnabled.load(std::memory_order_acquire)) return;
+    if (!isLoggedInLocked() || !g_bossLoopEnabled.load(std::memory_order_acquire)) return;
     if (curArea > 0) {
         g_lastBossAreaId.store(curArea, std::memory_order_release);
         int count = g_bossDefeatCount.fetch_add(1, std::memory_order_acq_rel) + 1;
@@ -772,13 +758,12 @@ void hook_BattleLogMonsterDead(void* instance) {
 
 void hook_DebugDrawMonsterDead(void* instance) {
     if (orig_DebugDrawMonsterDead) orig_DebugDrawMonsterDead(instance);
-    if (!g_bossLoopEnabled.load(std::memory_order_acquire)) return;
+    if (!isLoggedInLocked() || !g_bossLoopEnabled.load(std::memory_order_acquire)) return;
 
     int count = g_bossDefeatCount.fetch_add(1, std::memory_order_acq_rel) + 1;
     int32_t curArea = g_lastAreaMgrId.load(std::memory_order_acquire);
     if (curArea > 0) {
         g_lastBossAreaId.store(curArea, std::memory_order_release);
-        // Jika masuk boss lewat ClientSocket.ChangeArea (tanpa setWarp), simpan datanya
         if (g_lastChangeAreaId.load(std::memory_order_acquire) == curArea) {
             uintptr_t lastSock = g_lastClientSocketInst.load(std::memory_order_acquire);
             if (lastSock != 0) {
@@ -848,7 +833,7 @@ void hook_SetExceptionalMapDrawPos(void* instance, int32_t areaID) {
 void hook_MonsterToAttack(void* instance, int monsterID, int skillID) {
     static thread_local bool inCall = false;
     if (orig_MonsterToAttack == nullptr) return;
-    if (inCall) {
+    if (inCall || !isLoggedInLocked()) {
         orig_MonsterToAttack(instance, monsterID, skillID);
         return;
     }
@@ -866,7 +851,7 @@ void hook_MonsterToAttack(void* instance, int monsterID, int skillID) {
 void hook_SkillUse(void* instance, int16_t skillID, int8_t skillLv, int32_t targetUUID, int8_t targetKind) {
     static thread_local bool inCall = false;
     if (orig_SkillUse == nullptr) return;
-    if (inCall) {
+    if (inCall || !isLoggedInLocked()) {
         orig_SkillUse(instance, skillID, skillLv, targetUUID, targetKind);
         return;
     }
@@ -895,7 +880,12 @@ void hook_SkillUse(void* instance, int16_t skillID, int8_t skillLv, int32_t targ
 }
 
 void hook_setItemDelay(void* instance, int type) {
-    if (g_menu.itemDelay) {
+    bool itemDelayOn = false;
+    {
+        MenuLock lock;
+        itemDelayOn = g_menu.loggedIn && g_menu.itemDelay;
+    }
+    if (itemDelayOn) {
         return;
     }
     if (orig_setItemDelay != nullptr) {
@@ -906,9 +896,15 @@ void hook_setItemDelay(void* instance, int type) {
 float hook_getDelayTime(void* instance) {
     static std::atomic<uint64_t> delayLogs{0};
     static std::atomic<bool> prevMotionState{false};
-    bool curMotion = g_menu.noSkillMotion;
+    bool skillDelayOn = false;
+    bool curMotion = false;
+    {
+        MenuLock lock;
+        skillDelayOn = g_menu.loggedIn && g_menu.skillDelay;
+        curMotion = g_menu.loggedIn && g_menu.noSkillMotion;
+    }
     bool prevMotion = prevMotionState.exchange(curMotion, std::memory_order_acq_rel);
-    if (g_menu.skillDelay) {
+    if (skillDelayOn) {
         uint64_t n = delayLogs.fetch_add(1, std::memory_order_relaxed) + 1;
         if (n <= 25 || curMotion != prevMotion) {
             if (n <= 60) {
@@ -923,11 +919,18 @@ float hook_getDelayTime(void* instance) {
 
 float hook_CalcDelayTime(void* instance) {
     static std::atomic<int> hitLogs{0};
-    if (g_menu.skillDelay) {
+    bool skillDelayOn = false;
+    bool curMotion = false;
+    {
+        MenuLock lock;
+        skillDelayOn = g_menu.loggedIn && g_menu.skillDelay;
+        curMotion = g_menu.loggedIn && g_menu.noSkillMotion;
+    }
+    if (skillDelayOn) {
         int n = hitLogs.fetch_add(1, std::memory_order_relaxed);
         if (n < 12) {
             LOGI("DELAY_RET_SKIP CalcDelayTime #%d inst=%p -> 0.0f (orig skipped) motion=%d",
-                 n + 1, instance, g_menu.noSkillMotion ? 1 : 0);
+                 n + 1, instance, curMotion ? 1 : 0);
         }
         return 0.0f;
     }
@@ -936,11 +939,18 @@ float hook_CalcDelayTime(void* instance) {
 
 float hook_CommonCalcSkillDelayTime(void* instance) {
     static std::atomic<int> hitLogs{0};
-    if (g_menu.skillDelay) {
+    bool skillDelayOn = false;
+    bool curMotion = false;
+    {
+        MenuLock lock;
+        skillDelayOn = g_menu.loggedIn && g_menu.skillDelay;
+        curMotion = g_menu.loggedIn && g_menu.noSkillMotion;
+    }
+    if (skillDelayOn) {
         int n = hitLogs.fetch_add(1, std::memory_order_relaxed);
         if (n < 12) {
             LOGI("DELAY_RET_SKIP CommonCalcSkillDelayTime #%d inst=%p -> 0.0f (orig skipped) motion=%d",
-                 n + 1, instance, g_menu.noSkillMotion ? 1 : 0);
+                 n + 1, instance, curMotion ? 1 : 0);
         }
         return 0.0f;
     }
@@ -950,11 +960,18 @@ float hook_CommonCalcSkillDelayTime(void* instance) {
 int hook_getSkillMotion(void* instance, int skillID) {
     static std::atomic<int> motionLogs{0};
     int origVal = (orig_getSkillMotion != nullptr) ? orig_getSkillMotion(instance, skillID) : 0;
-    if (g_menu.noSkillMotion) {
+    bool noMotion = false;
+    bool skillDelayOn = false;
+    {
+        MenuLock lock;
+        noMotion = g_menu.loggedIn && g_menu.noSkillMotion;
+        skillDelayOn = g_menu.loggedIn && g_menu.skillDelay;
+    }
+    if (noMotion) {
         int n = motionLogs.fetch_add(1, std::memory_order_relaxed);
         if (n < 12) {
             LOGI("MOTION_AUDIT getSkillMotion inst=%p skillID=%d orig=%d -> 0 skillDelay=%d",
-                 instance, skillID, origVal, g_menu.skillDelay ? 1 : 0);
+                 instance, skillID, origVal, skillDelayOn ? 1 : 0);
         }
         return 0;
     }
@@ -981,7 +998,11 @@ int hook_getCastTime(void* instance, void* skill, int useSspd) {
         origVal = orig_getCastTime(instance, skill, useSspd);
     }
 
-    bool active = g_menu.noCastTime;
+    bool active = false;
+    {
+        MenuLock lock;
+        active = g_menu.loggedIn && g_menu.noCastTime;
+    }
     int outVal = (active && origVal > 0) ? 0 : origVal;
 
     uint64_t prevLog = lastLogMs.load(std::memory_order_relaxed);
@@ -1011,11 +1032,12 @@ bool hook_Player_IsCasting(void* instance) {
     uint64_t n = seq.fetch_add(1, std::memory_order_relaxed) + 1;
     uint64_t now = nowMonotonicMs();
     uint64_t prev = lastLogMs.load(std::memory_order_relaxed);
+    bool noCast = isLoggedInLocked() && g_menu.noCastTime;
     if (n <= 12 || (now - prev) >= 400ULL) {
         lastLogMs.store(now, std::memory_order_relaxed);
         LOGI("CAST_UI_AUDIT Player.IsCasting seq=%llu inst=%p -> %d noCast=%d area=%d",
              static_cast<unsigned long long>(n), instance, val ? 1 : 0,
-             g_menu.noCastTime ? 1 : 0,
+             noCast ? 1 : 0,
              g_lastAreaMgrId.load(std::memory_order_acquire));
     }
     return val;
@@ -1026,12 +1048,12 @@ void hook_Player_UpdateCasting(void* instance) {
     static std::atomic<uint64_t> lastLogMs{0};
     uint64_t n = seq.fetch_add(1, std::memory_order_relaxed) + 1;
     uint64_t now = nowMonotonicMs();
-    uint64_t prev = lastLogMs.load(std::memory_order_relaxed);
-    if (n <= 12 || (now - prev) >= 500ULL) {
+    bool noCast = isLoggedInLocked() && g_menu.noCastTime;
+    if (n <= 12 || (now - lastLogMs.load(std::memory_order_relaxed)) >= 500ULL) {
         lastLogMs.store(now, std::memory_order_relaxed);
         LOGI("CAST_UI_AUDIT Player.UpdateCasting seq=%llu inst=%p noCast=%d area=%d",
              static_cast<unsigned long long>(n), instance,
-             g_menu.noCastTime ? 1 : 0,
+             noCast ? 1 : 0,
              g_lastAreaMgrId.load(std::memory_order_acquire));
     }
     if (orig_Player_UpdateCasting) orig_Player_UpdateCasting(instance);
@@ -1060,11 +1082,13 @@ void hook_Player_ResetSkillDelay(void* instance) {
     static std::atomic<uint64_t> lastLogMs{0};
     uint64_t n = seq.fetch_add(1, std::memory_order_relaxed) + 1;
     uint64_t now = nowMonotonicMs();
+    bool skillDelayOn = isLoggedInLocked() && g_menu.skillDelay;
+    bool noCast = isLoggedInLocked() && g_menu.noCastTime;
     if (n <= 15 || (now - lastLogMs.load(std::memory_order_relaxed)) >= 400ULL) {
         lastLogMs.store(now, std::memory_order_relaxed);
         LOGI("CAST_RESET_AUDIT Player.ResetSkillDelay seq=%llu inst=%p skillDelay=%d noCast=%d area=%d",
              static_cast<unsigned long long>(n), instance,
-             g_menu.skillDelay ? 1 : 0, g_menu.noCastTime ? 1 : 0,
+             skillDelayOn ? 1 : 0, noCast ? 1 : 0,
              g_lastAreaMgrId.load(std::memory_order_acquire));
     }
     if (orig_Player_ResetSkillDelay) orig_Player_ResetSkillDelay(instance);
@@ -1075,11 +1099,13 @@ void hook_Player_ResetSkillCast(void* instance) {
     static std::atomic<uint64_t> lastLogMs{0};
     uint64_t n = seq.fetch_add(1, std::memory_order_relaxed) + 1;
     uint64_t now = nowMonotonicMs();
+    bool skillDelayOn = isLoggedInLocked() && g_menu.skillDelay;
+    bool noCast = isLoggedInLocked() && g_menu.noCastTime;
     if (n <= 15 || (now - lastLogMs.load(std::memory_order_relaxed)) >= 400ULL) {
         lastLogMs.store(now, std::memory_order_relaxed);
         LOGI("CAST_RESET_AUDIT Player.ResetSkillCast seq=%llu inst=%p skillDelay=%d noCast=%d area=%d",
              static_cast<unsigned long long>(n), instance,
-             g_menu.skillDelay ? 1 : 0, g_menu.noCastTime ? 1 : 0,
+             skillDelayOn ? 1 : 0, noCast ? 1 : 0,
              g_lastAreaMgrId.load(std::memory_order_acquire));
     }
     if (orig_Player_ResetSkillCast) orig_Player_ResetSkillCast(instance);
@@ -1091,18 +1117,27 @@ int hook_Player_getDelayBarDraw(void* instance) {
     int val = orig_Player_getDelayBarDraw ? orig_Player_getDelayBarDraw(instance) : 0;
     uint64_t n = seq.fetch_add(1, std::memory_order_relaxed) + 1;
     uint64_t now = nowMonotonicMs();
+    bool skillDelayOn = isLoggedInLocked() && g_menu.skillDelay;
+    bool noCast = isLoggedInLocked() && g_menu.noCastTime;
     if (n <= 15 || (now - lastLogMs.load(std::memory_order_relaxed)) >= 800ULL) {
         lastLogMs.store(now, std::memory_order_relaxed);
         LOGI("DELAY_BAR_AUDIT Player.getDelayBarDraw #%llu inst=%p val=%d skillDelay=%d noCast=%d area=%d",
              static_cast<unsigned long long>(n), instance, val,
-             g_menu.skillDelay ? 1 : 0, g_menu.noCastTime ? 1 : 0,
+             skillDelayOn ? 1 : 0, noCast ? 1 : 0,
              g_lastAreaMgrId.load(std::memory_order_acquire));
     }
     return val;
 }
 
 void syncWarpRequestFromMenu() {
-    int currentWarp = g_menu.lastWarpId;
+    int currentWarp = -1;
+    bool loggedIn = false;
+    {
+        MenuLock lock;
+        loggedIn = g_menu.loggedIn;
+        currentWarp = g_menu.lastWarpId;
+    }
+    if (!loggedIn) return;
     int prevSeen = g_lastSeenWarpId.load(std::memory_order_acquire);
     if (currentWarp != -1 && currentWarp != prevSeen) {
         g_lastSeenWarpId.store(currentWarp, std::memory_order_release);
@@ -1114,41 +1149,57 @@ void enqueue_client_socket_change_area(int32_t areaID, int32_t warpX, int32_t wa
 void flushQueuedChangeAreaOnMainThread();
 
 void syncMenuStateToGame() {
-    if (g_menu.walkthrough != g_prevWalkthrough) {
-        g_prevWalkthrough = g_menu.walkthrough;
-        g_playerIsFly.store(g_menu.walkthrough, std::memory_order_release);
-        void* player = resolve_player_instance();
-        if (player != nullptr) apply_player_is_fly(player, g_menu.walkthrough);
+    MenuState snap{};
+    {
+        MenuLock lock;
+        snap = g_menu;
     }
-    if (g_menu.movementSpeed != g_prevMoveSpeed) {
-        g_prevMoveSpeed = g_menu.movementSpeed;
-        g_playerGmSpeed.store(g_menu.movementSpeed, std::memory_order_release);
-        g_gmSpeedOverrideEnabled.store(g_menu.movementSpeed > 1.0f, std::memory_order_release);
-        void* player = resolve_player_instance();
-        if (player != nullptr) apply_player_gm_speed(player, g_menu.movementSpeed);
+
+    if (!snap.loggedIn) {
+        g_playerIsFly.store(false, std::memory_order_release);
+        g_gmSpeedOverrideEnabled.store(false, std::memory_order_release);
+        g_monsterAttackRepeat.store(1, std::memory_order_release);
+        g_skillUseRepeat.store(1, std::memory_order_release);
+        g_bossLoopEnabled.store(false, std::memory_order_release);
+        g_pendingWarpId.store(-1, std::memory_order_release);
+        return;
     }
-    if (g_menu.multiAttack != g_prevMultiAttack) {
-        g_prevMultiAttack = g_menu.multiAttack;
-        int v = g_menu.multiAttack < 1 ? 1 : (g_menu.multiAttack > 100 ? 100 : g_menu.multiAttack);
+
+    if (snap.walkthrough != g_prevWalkthrough) {
+        g_prevWalkthrough = snap.walkthrough;
+        g_playerIsFly.store(snap.walkthrough, std::memory_order_release);
+        void* player = resolve_player_instance();
+        if (player != nullptr) apply_player_is_fly(player, snap.walkthrough);
+    }
+    if (snap.movementSpeed != g_prevMoveSpeed) {
+        g_prevMoveSpeed = snap.movementSpeed;
+        g_playerGmSpeed.store(snap.movementSpeed, std::memory_order_release);
+        g_gmSpeedOverrideEnabled.store(snap.movementSpeed > 1.0f, std::memory_order_release);
+        void* player = resolve_player_instance();
+        if (player != nullptr) apply_player_gm_speed(player, snap.movementSpeed);
+    }
+    if (snap.multiAttack != g_prevMultiAttack) {
+        g_prevMultiAttack = snap.multiAttack;
+        int v = snap.multiAttack < 1 ? 1 : (snap.multiAttack > 100 ? 100 : snap.multiAttack);
         g_monsterAttackRepeat.store(v, std::memory_order_release);
     }
     static bool prevNoSkillMotion = false;
-    if (g_menu.noSkillMotion != prevNoSkillMotion) {
-        prevNoSkillMotion = g_menu.noSkillMotion;
+    if (snap.noSkillMotion != prevNoSkillMotion) {
+        prevNoSkillMotion = snap.noSkillMotion;
         LOGI("MENU noSkillMotion=%d skillDelay=%d noCast=%d",
-             g_menu.noSkillMotion ? 1 : 0,
-             g_menu.skillDelay ? 1 : 0,
-             g_menu.noCastTime ? 1 : 0);
+             snap.noSkillMotion ? 1 : 0,
+             snap.skillDelay ? 1 : 0,
+             snap.noCastTime ? 1 : 0);
     }
-    if (g_menu.multiSkill != g_prevMultiSkill) {
-        g_prevMultiSkill = g_menu.multiSkill;
-        int v = g_menu.multiSkill < 1 ? 1 : (g_menu.multiSkill > 5 ? 5 : g_menu.multiSkill);
+    if (snap.multiSkill != g_prevMultiSkill) {
+        g_prevMultiSkill = snap.multiSkill;
+        int v = snap.multiSkill < 1 ? 1 : (snap.multiSkill > 5 ? 5 : snap.multiSkill);
         g_skillUseRepeat.store(v, std::memory_order_release);
     }
-    if (g_menu.bossLoop != g_prevBossLoop) {
-        g_prevBossLoop = g_menu.bossLoop;
-        g_bossLoopEnabled.store(g_menu.bossLoop, std::memory_order_release);
-        if (!g_menu.bossLoop) {
+    if (snap.bossLoop != g_prevBossLoop) {
+        g_prevBossLoop = snap.bossLoop;
+        g_bossLoopEnabled.store(snap.bossLoop, std::memory_order_release);
+        if (!snap.bossLoop) {
             g_bossDeadPending.store(false, std::memory_order_release);
             g_waitReturnLatch.store(false, std::memory_order_release);
             g_reentryPending.store(false, std::memory_order_release);
@@ -1163,11 +1214,11 @@ void syncMenuStateToGame() {
             g_pendingReentryAreaId.store(-1, std::memory_order_release);
         }
         LOGI("BossLoop %s (reentry_cfg=%d, mode=%d)",
-             g_menu.bossLoop ? "ON" : "OFF",
+             snap.bossLoop ? "ON" : "OFF",
              BOSS_LOOP_REENTRY_ENABLED,
              READONLY_AREA_PROBE_MODE);
     }
-    int targetMobs = g_menu.howManyMonsterInBoss < 1 ? 1 : (g_menu.howManyMonsterInBoss > 10 ? 10 : g_menu.howManyMonsterInBoss);
+    int targetMobs = snap.howManyMonsterInBoss < 1 ? 1 : (snap.howManyMonsterInBoss > 10 ? 10 : snap.howManyMonsterInBoss);
     g_howManyMonsterInBoss.store(targetMobs, std::memory_order_release);
 
     int warpId = g_pendingWarpId.exchange(-1, std::memory_order_acq_rel);
@@ -1215,7 +1266,6 @@ void syncMenuStateToGame() {
             uint64_t candSince = g_candidateTransitSinceMs.load(std::memory_order_acquire);
             bool inExit = g_inExitTransition.load(std::memory_order_acquire);
 
-            // Fallback untuk boss tanpa transit lanjutan setelah melewati window settle
             if (inExit && candTransit > 0 && curArea == candTransit &&
                 candSince > 0 && (now - candSince) >= TRANSIT_SETTLE_WINDOW_MS) {
                 g_lastReturnAreaId.store(candTransit, std::memory_order_release);
@@ -1347,12 +1397,15 @@ void ensureInit() {
                                   static_cast<int>(kUiFontTtfLen), 0);
         LOGI("nvgCreateFontMem handle=%d len=%u", g_font, kUiFontTtfLen);
     }
-    initDefaultMenu(g_menu);
-    g_prevWalkthrough = !g_menu.walkthrough;
-    g_prevMoveSpeed = -1.0f;
-    g_prevMultiAttack = -1;
-    g_prevMultiSkill = -1;
-    g_prevBossLoop = !g_menu.bossLoop;
+    {
+        MenuLock lock;
+        initDefaultMenu(g_menu);
+        g_prevWalkthrough = !g_menu.walkthrough;
+        g_prevMoveSpeed = -1.0f;
+        g_prevMultiAttack = -1;
+        g_prevMultiSkill = -1;
+        g_prevBossLoop = !g_menu.bossLoop;
+    }
     g_inited = true;
 }
 
@@ -1431,7 +1484,10 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
                 glViewport(0, 0, w, h);
 
                 nvgBeginFrame(g_vg, static_cast<float>(w), static_cast<float>(h), 1.0f);
-                renderMenu(g_vg, g_menu, static_cast<float>(w), static_cast<float>(h), g_font);
+                {
+                    MenuLock lock;
+                    renderMenu(g_vg, g_menu, static_cast<float>(w), static_cast<float>(h), g_font);
+                }
                 nvgEndFrame(g_vg);
 
                 glBindFramebuffer(GL_DRAW_FRAMEBUFFER, prevDrawFbo);
@@ -1613,11 +1669,6 @@ void* gameHookThread(void*) {
                                     reinterpret_cast<void**>(&orig_Player_getDelayBarDraw));
         LOGI("DobbyHook Player.getDelayBarDraw ret=%d", retDelayBar);
 
-//         int retDeadPush = DobbyHook(reinterpret_cast<void*>(base + kRvaMonsterDeadPush),
-//                                     reinterpret_cast<void*>(hook_MonsterDeadPush),
-//                                     reinterpret_cast<void**>(&orig_MonsterDeadPush));
-//         LOGI("DobbyHook MonsterDeadPush ret=%d", retDeadPush);
-
         int retBattleDead = DobbyHook(reinterpret_cast<void*>(base + kRvaBattleLogMonsterDead),
                                       reinterpret_cast<void*>(hook_BattleLogMonsterDead),
                                       reinterpret_cast<void**>(&orig_BattleLogMonsterDead));
@@ -1702,7 +1753,6 @@ void* gameHookThread(void*) {
                                       reinterpret_cast<void*>(hook_ClientOnlyChangeAreaPacketImport),
                                       reinterpret_cast<void**>(&orig_ClientOnlyChangeAreaPacketImport));
         LOGI("DobbyHook [WARP_AUDIT] ClientOnlyChangeAreaPacket.Import ret=%d", retOnlyPktImp);
-
 #else
         LOGI("WARP_AUDIT_PROBE_MODE=0 (disabled)");
 #endif
@@ -1716,12 +1766,16 @@ void* gameHookThread(void*) {
 extern "C" JNIEXPORT void JNICALL
 Java_com_example_mod_TouchBridge_nativeOnTouch(JNIEnv*, jclass, jint action, jfloat x, jfloat y) {
     LOGI("touch action=%d x=%.1f y=%.1f", action, x, y);
-    onTouchEvent(g_menu, action, x, y);
+    {
+        MenuLock lock;
+        onTouchEvent(g_menu, action, x, y);
+    }
     syncWarpRequestFromMenu();
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_example_mod_TouchBridge_nativeConsumeKeyboardRequest(JNIEnv*, jclass) {
+    MenuLock lock;
     bool req = g_menu.requestKeyboard;
     g_menu.requestKeyboard = false;
     return req ? JNI_TRUE : JNI_FALSE;
@@ -1729,19 +1783,82 @@ Java_com_example_mod_TouchBridge_nativeConsumeKeyboardRequest(JNIEnv*, jclass) {
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_example_mod_TouchBridge_nativeSetKeyInput(JNIEnv* env, jclass, jstring keyObj) {
-    if (!env || !keyObj) {
-        setMenuKeyInput(g_menu, "");
-        return;
+    std::string keyStr;
+    if (env && keyObj) {
+        const char* chars = env->GetStringUTFChars(keyObj, nullptr);
+        if (chars) {
+            keyStr.assign(chars);
+            env->ReleaseStringUTFChars(keyObj, chars);
+        }
     }
-    const char* chars = env->GetStringUTFChars(keyObj, nullptr);
-    if (!chars) return;
-    setMenuKeyInput(g_menu, chars);
-    env->ReleaseStringUTFChars(keyObj, chars);
+    MenuLock lock;
+    setMenuKeyInput(g_menu, keyStr.c_str());
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_example_mod_TouchBridge_nativeSubmitLogin(JNIEnv*, jclass) {
+    MenuLock lock;
     return verifyMenuLogin(g_menu) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_example_mod_TouchBridge_nativeConsumeOnlineVerifyRequest(JNIEnv*, jclass) {
+    MenuLock lock;
+    if (!g_menu.requestOnlineVerify) {
+        return JNI_FALSE;
+    }
+    g_menu.requestOnlineVerify = false;
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_example_mod_TouchBridge_nativeGetKeyInput(JNIEnv* env, jclass) {
+    std::string keyStr;
+    {
+        MenuLock lock;
+        keyStr.assign(g_menu.keyInput);
+    }
+    return env ? env->NewStringUTF(keyStr.c_str()) : nullptr;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_example_mod_TouchBridge_nativeConsumeClearSavedAuth(JNIEnv*, jclass) {
+    MenuLock lock;
+    if (!g_menu.requestClearSavedAuth) {
+        return JNI_FALSE;
+    }
+    g_menu.requestClearSavedAuth = false;
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_example_mod_TouchBridge_nativeSetAuthResult(
+    JNIEnv* env,
+    jclass,
+    jboolean ok,
+    jstring message,
+    jlong expiresAtMs
+) {
+    std::string msg;
+    if (env && message) {
+        const char* chars = env->GetStringUTFChars(message, nullptr);
+        if (chars) {
+            msg.assign(chars);
+            env->ReleaseStringUTFChars(message, chars);
+        }
+    }
+    MenuLock lock;
+    setMenuAuthResult(g_menu, ok == JNI_TRUE, msg.c_str(), static_cast<int64_t>(expiresAtMs));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_example_mod_TouchBridge_nativeMarkAuthChecking(JNIEnv*, jclass, jboolean checking) {
+    MenuLock lock;
+    g_menu.authChecking = (checking == JNI_TRUE);
+    if (g_menu.authChecking) {
+        g_menu.authError = false;
+        std::snprintf(g_menu.authStatus, sizeof(g_menu.authStatus), "Memverifikasi key ke server...");
+    }
 }
 
 __attribute__((constructor))
@@ -1751,6 +1868,4 @@ static void onLibraryLoad() {
 
     pthread_t tGame;
     pthread_create(&tGame, nullptr, gameHookThread, nullptr);
-
-// changeAreaWorkerThread disabled for safer main/render thread execution
 }
