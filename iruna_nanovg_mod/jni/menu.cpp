@@ -1,13 +1,12 @@
 #include "menu.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 
 namespace {
-constexpr const char* kExpectedLoginKey = "WhiteCatEnshii";
-
 struct PanelLayout {
     float x, y, w, h;
     float titleH;
@@ -18,6 +17,11 @@ struct PanelLayout {
 
 float g_downX = 0.0f;
 float g_downY = 0.0f;
+
+int64_t currentEpochMs() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+}
 
 bool hitRect(float px, float py, float rx, float ry, float rw, float rh) {
     return px >= rx && px <= rx + rw && py >= ry && py <= ry + rh;
@@ -44,12 +48,6 @@ PanelLayout calcLayout(const MenuState& state) {
     p.rowH = 46.0f * state.uiScale;
     p.rowGap = 10.0f * state.uiScale;
     return p;
-}
-
-void popKeyChar(MenuState& state) {
-    if (state.keyLen > 0) {
-        state.keyInput[--state.keyLen] = '\0';
-    }
 }
 
 void getLoginRects(const PanelLayout& p, float& boxX, float& boxY, float& boxW,
@@ -196,7 +194,7 @@ void drawLoginView(NVGcontext* vg, const PanelLayout& p, const MenuState& state,
              nvgRGBA(235, 242, 255, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE,
              state.keyLen > 0 ? masked : "Tap untuk buka keyboard...");
 
-    // DEL
+    // CLR
     nvgBeginPath(vg);
     nvgRoundedRect(vg, delX, btnY, delW, btnH, 6.0f);
     nvgFillColor(vg, nvgRGBA(120, 56, 56, 255));
@@ -207,10 +205,11 @@ void drawLoginView(NVGcontext* vg, const PanelLayout& p, const MenuState& state,
     // LOGIN
     nvgBeginPath(vg);
     nvgRoundedRect(vg, loginX, btnY, loginW, btnH, 6.0f);
-    nvgFillColor(vg, nvgRGBA(24, 158, 92, 255));
+    nvgFillColor(vg, state.authChecking ? nvgRGBA(68, 92, 128, 255) : nvgRGBA(24, 158, 92, 255));
     nvgFill(vg);
     drawText(vg, font, loginX + loginW * 0.5f, btnY + btnH * 0.5f + 1.0f, 14.0f,
-             nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, "LOGIN");
+             nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE,
+             state.authChecking ? "CHECKING..." : "LOGIN");
 }
 } // namespace
 
@@ -220,16 +219,59 @@ void setMenuKeyInput(MenuState& state, const char* key) {
 }
 
 bool verifyMenuLogin(MenuState& state) {
-    if (std::strcmp(state.keyInput, kExpectedLoginKey) == 0) {
-        state.loggedIn = true;
-        state.requestKeyboard = false;
-        state.authError = false;
-        std::snprintf(state.authStatus, sizeof(state.authStatus), "Authenticated");
-        return true;
+    if (state.keyLen <= 0) {
+        state.loggedIn = false;
+        state.authError = true;
+        std::snprintf(state.authStatus, sizeof(state.authStatus), "Key tidak boleh kosong");
+        return false;
     }
+    if (state.authChecking) {
+        return false;
+    }
+    // Trigger request online ke TouchBridge (Supabase RPC verify_key)
+    state.requestKeyboard = false;
+    state.requestOnlineVerify = true;
+    state.authChecking = true;
+    state.authError = false;
+    std::snprintf(state.authStatus, sizeof(state.authStatus), "Memverifikasi key ke server...");
+    return false;
+}
+
+void setMenuAuthResult(MenuState& state, bool ok, const char* message, int64_t expiresAtMs) {
+    state.requestOnlineVerify = false;
+    state.authChecking = false;
+
+    if (ok && expiresAtMs > 0) {
+        state.loggedIn = true;
+        state.authError = false;
+        state.authExpiresAtMs = expiresAtMs;
+        state.requestKeyboard = false;
+        state.requestClearSavedAuth = false;
+        std::snprintf(state.authStatus, sizeof(state.authStatus), "%s",
+                      (message && message[0]) ? message : "Authenticated");
+        // Bersihkan input plaintext dari memory setelah sukses
+        setMenuKeyInput(state, "");
+        return;
+    }
+
     state.loggedIn = false;
     state.authError = true;
-    std::snprintf(state.authStatus, sizeof(state.authStatus), "Key salah! Coba lagi");
+    state.authExpiresAtMs = 0;
+    state.requestClearSavedAuth = true;
+    std::snprintf(state.authStatus, sizeof(state.authStatus), "%s",
+                  (message && message[0]) ? message : "Key tidak valid / expired");
+}
+
+bool checkMenuAuthExpiry(MenuState& state, int64_t nowMs) {
+    if (!state.loggedIn) return false;
+    if (state.authExpiresAtMs > 0 && nowMs >= state.authExpiresAtMs) {
+        state.loggedIn = false;
+        state.authError = true;
+        state.authExpiresAtMs = 0;
+        state.requestClearSavedAuth = true;
+        std::snprintf(state.authStatus, sizeof(state.authStatus), "Key sudah expired, silakan login ulang");
+        return true;
+    }
     return false;
 }
 
@@ -240,6 +282,10 @@ void initDefaultMenu(MenuState& state) {
 
     state.loggedIn = false;
     state.requestKeyboard = false;
+    state.requestOnlineVerify = false;
+    state.requestClearSavedAuth = false;
+    state.authChecking = false;
+    state.authExpiresAtMs = 0;
     setMenuKeyInput(state, "");
     std::snprintf(state.authStatus, sizeof(state.authStatus), "Masukkan key untuk masuk");
     state.authError = false;
@@ -317,13 +363,17 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
             getLoginRects(p, boxX, boxY, boxW, fieldY, fieldH, btnY, btnH, delX, delW, loginX, loginW);
 
             if (hitRectPad(x, y, boxX, fieldY, boxW, fieldH, 10.0f * s)) {
-                state.requestKeyboard = true;
+                if (!state.authChecking) {
+                    state.requestKeyboard = true;
+                }
                 return;
             }
             if (hitRectPad(x, y, delX, btnY, delW, btnH, 10.0f * s)) {
-                setMenuKeyInput(state, "");
-                state.authError = false;
-                std::snprintf(state.authStatus, sizeof(state.authStatus), "Input cleared");
+                if (!state.authChecking) {
+                    setMenuKeyInput(state, "");
+                    state.authError = false;
+                    std::snprintf(state.authStatus, sizeof(state.authStatus), "Input cleared");
+                }
                 return;
             }
             if (hitRectPad(x, y, loginX, btnY, loginW, btnH, 10.0f * s)) {
@@ -426,6 +476,9 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
 void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, int font) {
     (void)screenW;
     (void)screenH;
+
+    // Otomatis kembali ke layar login jika masa aktif key habis
+    checkMenuAuthExpiry(state, currentEpochMs());
 
     float btnW = std::max(124.0f, state.hideBtnW);
     float btnH = std::max(54.0f, state.hideBtnH);
@@ -540,8 +593,6 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
         drawText(vg, font, p.contentX, p.startY + 42.0f, 14.0f,
                  nvgRGBA(175, 189, 210, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "Renderer: NanoVG GLES3 + DobbyHook");
         drawText(vg, font, p.contentX, p.startY + 72.0f, 14.0f,
-                 nvgRGBA(120, 224, 165, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "Auth: Verified");
-
-
+                 nvgRGBA(120, 224, 165, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, state.authStatus);
     }
 }
