@@ -1,77 +1,72 @@
-name: Build NanoVG Android SO
+name: Build libiruna_nanovg (CMake + Strip)
 
 on:
   workflow_dispatch:
   push:
-    paths:
-      - "iruna_nanovg_mod/jni/**"
-      - ".github/workflows/build-nanovg.yml"
-
-permissions:
-  contents: read
+    branches:
+      - master
 
 jobs:
   build-arm64:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Verify Dobby files
-        run: |
-          ls -lh external/dobby/include/dobby.h external/dobby/libraries/arm64-v8a/libdobby.a
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
 
-      - name: Clone NanoVG
+      - name: Install ninja & cmake (jika belum ada)
         run: |
-          mkdir -p external/nanovg
-          if [ ! -f external/nanovg/src/nanovg.c ]; then
-            rm -rf external/nanovg
-            git clone --depth 1 https://github.com/memononen/nanovg.git external/nanovg
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build cmake
+
+      - name: Configure & Build (arm64-v8a)
+        env:
+          NDK_ROOT: ${{ env.ANDROID_NDK_HOME }}
+        run: |
+          if [ -z "$NDK_ROOT" ]; then
+            NDK_ROOT=$(find "$ANDROID_HOME/ndk" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
           fi
-          ls -lh external/nanovg/src/nanovg.c
+          echo "Using NDK_ROOT=$NDK_ROOT"
 
-      - name: Generate font_data.h from Roboto-Regular.ttf
+          cmake -S iruna_nanovg_mod/jni -B build_arm64 \
+            -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK_ROOT/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-29 \
+            -DCMAKE_BUILD_TYPE=Release
+
+          cmake --build build_arm64 --target iruna_nanovg -j
+
+      - name: Strip release copy & verify exported symbols
+        env:
+          NDK_ROOT: ${{ env.ANDROID_NDK_HOME }}
         run: |
-          FONT_PATH="iruna_nanovg_mod/jni/Roboto-Regular.ttf"
-          if [ -f "${FONT_PATH}" ]; then
-            python3 - << 'EOF'
-          font_path = "iruna_nanovg_mod/jni/Roboto-Regular.ttf"
-          data = open(font_path, "rb").read()
-          lines = ["#pragma once", "static const unsigned char kUiFontTtf[] = {"]
-          for i in range(0, len(data), 12):
-              lines.append("    " + ", ".join(f"0x{b:02x}" for b in data[i:i+12]) + ",")
-          lines += ["};", f"static const unsigned int kUiFontTtfLen = {len(data)};"]
-          open("iruna_nanovg_mod/jni/font_data.h", "w").write("\n".join(lines) + "\n")
-          print("Generated font_data.h from Roboto-Regular.ttf, bytes:", len(data))
-          EOF
-          else
-            echo "ERROR: ${FONT_PATH} tidak ditemukan"
-            exit 1
+          if [ -z "$NDK_ROOT" ]; then
+            NDK_ROOT=$(find "$ANDROID_HOME/ndk" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
           fi
+          LLVM_STRIP=$(find "$NDK_ROOT/toolchains/llvm/prebuilt" -name "llvm-strip" | head -n 1)
+          LLVM_NM=$(find "$NDK_ROOT/toolchains/llvm/prebuilt" -name "llvm-nm" | head -n 1)
 
-      - name: Setup Android NDK r26d
-        run: |
-          NDK_ZIP="android-ndk-r26d-linux.zip"
-          curl -fsSL "https://dl.google.com/android/repository/${NDK_ZIP}" -o "${NDK_ZIP}"
-          unzip -q "${NDK_ZIP}" -d "${RUNNER_TEMP}/ndk"
-          NDK_DIR="${RUNNER_TEMP}/ndk/android-ndk-r26d"
-          echo "${NDK_DIR}" >> "${GITHUB_PATH}"
-          echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "${GITHUB_ENV}"
-          "${NDK_DIR}/ndk-build" --version
+          mkdir -p out/unstripped/arm64-v8a out/release/arm64-v8a
+          cp build_arm64/libiruna_nanovg.so out/unstripped/arm64-v8a/libiruna_nanovg.so
+          cp build_arm64/libiruna_nanovg.so out/release/arm64-v8a/libiruna_nanovg.so
 
-      - name: Build libiruna_nanovg.so (arm64-v8a)
-        run: |
-          ndk-build \
-            NDK_PROJECT_PATH=iruna_nanovg_mod \
-            APP_BUILD_SCRIPT=iruna_nanovg_mod/jni/Android.mk \
-            NDK_APPLICATION_MK=iruna_nanovg_mod/jni/Application.mk \
-            NDK_LIBS_OUT=iruna_nanovg_mod/libs
-          ls -lh iruna_nanovg_mod/libs/arm64-v8a/libiruna_nanovg.so
+          "$LLVM_STRIP" --strip-unneeded out/release/arm64-v8a/libiruna_nanovg.so
 
-      - name: Upload artifact
+          echo "=== Dynamic symbols (release) ==="
+          "$LLVM_NM" -D --defined-only out/release/arm64-v8a/libiruna_nanovg.so || true
+
+      - name: Upload unstripped (debug/backtrace)
         uses: actions/upload-artifact@v4
         with:
-          name: iruna-nanovg-arm64-v8a
-          path: iruna_nanovg_mod/libs/arm64-v8a/libiruna_nanovg.so
-          if-no-files-found: error
+          name: libiruna_nanovg-unstripped-arm64
+          path: out/unstripped/arm64-v8a/libiruna_nanovg.so
+
+      - name: Upload stripped release
+        uses: actions/upload-artifact@v4
+        with:
+          name: libiruna_nanovg-release-arm64
+          path: out/release/arm64-v8a/libiruna_nanovg.so
+          
