@@ -1447,6 +1447,8 @@ void syncMenuStateToGame() {
     }
 }
 
+void* gameSyncThread(void*);
+
 void ensureInit() {
     if (g_inited) return;
     g_vg = nvgCreateGLES3(NVG_ANTIALIAS | NVG_STENCIL_STROKES);
