@@ -661,7 +661,7 @@ static void maybe_install_deferred_mob_hooks() {
     // Do NOT hook MonsterManager.getInstance (0x2320000) - short getter trampoline corrupts adjacent opcodes
     int retMonUpdate = DobbyHook(reinterpret_cast<void*>(base + kRvaMonsterMgrUpdateData),
                                  reinterpret_cast<void*>(hook_MonsterMgr_updateMonsterData),
-                                 reinterpret_cast<void**>(&orig_MonsterMgr_updateMonsterData));
+                                 reinterpret_cast<void**>(reinterpret_cast<void*>(&orig_MonsterMgr_updateMonsterData)));
     LOGI("DobbyHook [MOB_SCAN DEFERRED +5s] MonsterManager.updateMonsterData ret=%d", retMonUpdate);
 #endif
 }
