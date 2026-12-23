@@ -661,10 +661,12 @@ static void maybe_install_deferred_mob_hooks() {
     if (!g_mobHooksInstalled.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
 
     // Do NOT hook MonsterManager.getInstance (0x2320000) - short getter trampoline corrupts adjacent opcodes
-    int retMonUpdate = DobbyHook(reinterpret_cast<void*>(base + kRvaMonsterMgrUpdateData),
+    uintptr_t targetVa = base + kRvaMonsterMgrUpdateData;
+    int retMonUpdate = DobbyHook(reinterpret_cast<void*>(targetVa),
                                  reinterpret_cast<void*>(hook_MonsterMgr_updateMonsterData),
                                  reinterpret_cast<void**>(reinterpret_cast<void*>(&orig_MonsterMgr_updateMonsterData)));
-    LOGI("DobbyHook [MOB_SCAN DEFERRED +5s] MonsterManager.updateMonsterData ret=%d", retMonUpdate);
+    LOGI("DobbyHook [MOB_SCAN DEFERRED +5s] MonsterManager.updateMonsterData va=0x%llx ret=%d orig=%p",
+         static_cast<unsigned long long>(targetVa), retMonUpdate, orig_MonsterMgr_updateMonsterData);
 #endif
 }
 
@@ -764,13 +766,38 @@ void* hook_MonsterMgr_getInstance() {
 }
 
 void hook_MonsterMgr_updateMonsterData(void* instance, int32_t uuid, int32_t species, int32_t intx, int32_t intz, int32_t monopoly) {
-    if (is_mob_feature_unlocked()) {
+    static std::atomic<uint64_t> rawHits{0};
+    static std::atomic<uint64_t> lastRawLogMs{0};
+    uint64_t hitSeq = rawHits.fetch_add(1, std::memory_order_relaxed) + 1;
+    uint64_t now = nowMonotonicMs();
+    uint64_t prevLog = lastRawLogMs.load(std::memory_order_relaxed);
+
+    uint64_t remainMs = 0;
+    bool unlocked = is_mob_feature_unlocked(&remainMs);
+    bool scanEn = g_mobScannerEnabled.load(std::memory_order_acquire);
+    bool loggedIn = isLoggedInAtomic();
+
+    if (hitSeq <= 10 || (now - prevLog) >= 1000ULL) {
+        lastRawLogMs.store(now, std::memory_order_relaxed);
+        LOGI("MOB_SCAN RAW #%llu inst=%p uuid=%d sp=%d pos=(%d,%d) mono=%d area=%d unlk=%d(%llums) scan=%d login=%d",
+             static_cast<unsigned long long>(hitSeq), instance, uuid, species, intx, intz, monopoly,
+             g_lastAreaMgrId.load(std::memory_order_acquire),
+             unlocked ? 1 : 0, static_cast<unsigned long long>(remainMs),
+             scanEn ? 1 : 0, loggedIn ? 1 : 0);
+    }
+
+    if (unlocked) {
         uintptr_t addr = 0;
         if (is_valid_ptr(instance, addr)) {
             g_lastMonsterMgrInst.store(addr, std::memory_order_release);
         }
-        if (g_mobScannerEnabled.load(std::memory_order_acquire) && isLoggedInAtomic()) {
-            record_detected_mob(uuid, species, intx, intz, monopoly);
+        if (scanEn && loggedIn) {
+            if (species > 0) {
+                record_detected_mob(uuid, species, intx, intz, monopoly);
+            } else if (hitSeq <= 10 || (now - prevLog) >= 1000ULL) {
+                LOGI("MOB_SCAN SKIP species<=0 uuid=%d sp=%d area=%d",
+                     uuid, species, g_lastAreaMgrId.load(std::memory_order_acquire));
+            }
         }
     }
     if (orig_MonsterMgr_updateMonsterData) {
