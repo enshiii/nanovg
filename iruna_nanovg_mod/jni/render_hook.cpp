@@ -466,6 +466,8 @@ void* hook_Player_get_Instance() {
     return fallback >= 0x10000ULL ? reinterpret_cast<void*>(fallback) : nullptr;
 }
 
+bool call_set_warp(int32_t areaID, int32_t warpX, int32_t warpZ);
+
 void apply_game_thread_sync_in_player_move(void* instance) {
     g_playerMoveTickCount.fetch_add(1, std::memory_order_relaxed);
     uintptr_t instAddr = 0;
