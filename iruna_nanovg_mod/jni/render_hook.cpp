@@ -1574,6 +1574,23 @@ void syncMenuStateToGame() {
                      g_lastAreaMgrId.load(std::memory_order_acquire),
                      static_cast<int>(logSpecies),
                      okPos ? 1 : 0, tx, ty, tz, yaw);
+                uintptr_t pAddr = 0;
+                if (is_valid_ptr(reinterpret_cast<void*>(g_lastPlayerInstance.load(std::memory_order_acquire)), pAddr)) {
+                    float movePt[3]  = {0.0f, 0.0f, 0.0f};
+                    float nextPos[3] = {0.0f, 0.0f, 0.0f};
+                    float prevPos[3] = {0.0f, 0.0f, 0.0f};
+                    float winPos[3]  = {0.0f, 0.0f, 0.0f};
+                    std::memcpy(movePt,  reinterpret_cast<const void*>(pAddr + PLAYER_MOVE_POINT_OFFSET), sizeof(movePt));
+                    std::memcpy(nextPos, reinterpret_cast<const void*>(pAddr + PLAYER_NEXT_POS_OFFSET), sizeof(nextPos));
+                    std::memcpy(prevPos, reinterpret_cast<const void*>(pAddr + PLAYER_PREV_WALK_POS_OFFSET), sizeof(prevPos));
+                    std::memcpy(winPos,  reinterpret_cast<const void*>(pAddr + OBJ3D_WIN_POS_OFFSET), sizeof(winPos));
+                    LOGI("MOB_POS_OFFSETS seq=%d F8=(%.2f,%.2f,%.2f) 258=(%.2f,%.2f,%.2f) 2AC=(%.2f,%.2f,%.2f) 60=(%.2f,%.2f,%.2f)",
+                         lastLoggedProbeSeq,
+                         movePt[0], movePt[1], movePt[2],
+                         nextPos[0], nextPos[1], nextPos[2],
+                         prevPos[0], prevPos[1], prevPos[2],
+                         winPos[0], winPos[1], winPos[2]);
+                }
                 std::snprintf(g_menu.mobProbeStatus, sizeof(g_menu.mobProbeStatus),
                               "Logged #%d (ID=%d)", lastLoggedProbeSeq, static_cast<int>(logSpecies));
             }
