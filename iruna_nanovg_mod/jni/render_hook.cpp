@@ -57,8 +57,8 @@ constexpr uintptr_t PLAYER_PREV_WALK_POS_OFFSET    = 0x2AC;  // Vector3
 constexpr uintptr_t OBJ3D_WIN_POS_OFFSET           = 0x60;   // Vector3
 constexpr uintptr_t OBJ3D_ROTATION_OFFSET          = 0x6C;   // Vector3 (yaw = .y)
 
-constexpr uintptr_t kRvaMonsterMgrGetInstance      = 0x2320000;
-constexpr uintptr_t kRvaMonsterMgrUpdateData       = 0x2321704;
+constexpr uintptr_t kRvaMonsterMgrGetInstance      = 0x231BBE0;
+constexpr uintptr_t kRvaMonsterMgrUpdateData       = 0x2320B58;
 constexpr float     kTwoStepDistanceUnits          = 2.0f;   // 2 langkah (tuning via logcat)
 
 constexpr int32_t TARGET_WARP8_AREA_ID = 80000;
