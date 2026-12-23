@@ -777,7 +777,7 @@ void hook_MonsterMgr_updateMonsterData(void* instance, int32_t uuid, int32_t spe
     bool scanEn = g_mobScannerEnabled.load(std::memory_order_acquire);
     bool loggedIn = isLoggedInAtomic();
 
-    if (hitSeq <= 10 || (now - prevLog) >= 1000ULL) {
+    if (hitSeq <= 3) {
         lastRawLogMs.store(now, std::memory_order_relaxed);
         LOGI("MOB_SCAN RAW #%llu inst=%p uuid=%d sp=%d pos=(%d,%d) mono=%d area=%d unlk=%d(%llums) scan=%d login=%d",
              static_cast<unsigned long long>(hitSeq), instance, uuid, species, intx, intz, monopoly,
@@ -794,9 +794,6 @@ void hook_MonsterMgr_updateMonsterData(void* instance, int32_t uuid, int32_t spe
         if (scanEn && loggedIn) {
             if (species > 0) {
                 record_detected_mob(uuid, species, intx, intz, monopoly);
-            } else if (hitSeq <= 10 || (now - prevLog) >= 1000ULL) {
-                LOGI("MOB_SCAN SKIP species<=0 uuid=%d sp=%d area=%d",
-                     uuid, species, g_lastAreaMgrId.load(std::memory_order_acquire));
             }
         }
     }
@@ -1485,6 +1482,23 @@ void syncMenuStateToGame() {
         int32_t pickedSpecies = (copyN > 0) ? localSpecies[idx] : -1;
         g_selectedMobSpecies.store(pickedSpecies, std::memory_order_release);
 
+        int32_t mobX = 0, mobZ = 0, mobUuid = 0;
+        bool hasMobCoords = false;
+        if (mobUnlocked && pickedSpecies > 0) {
+            pthread_mutex_lock(&g_mobScanMutex);
+            int curN = g_detectedMobCount.load(std::memory_order_acquire);
+            for (int i = 0; i < curN; ++i) {
+                if (g_detectedMobs[i].species == pickedSpecies) {
+                    mobX = g_detectedMobs[i].lastX;
+                    mobZ = g_detectedMobs[i].lastZ;
+                    mobUuid = g_detectedMobs[i].lastUuid;
+                    hasMobCoords = true;
+                    break;
+                }
+            }
+            pthread_mutex_unlock(&g_mobScanMutex);
+        }
+
         float tx = 0.0f, ty = 0.0f, tz = 0.0f, yaw = 0.0f;
         bool okPos = false;
         static int lastLoggedProbeSeq = -1;
@@ -1501,6 +1515,30 @@ void syncMenuStateToGame() {
         bool shouldLogProbe = false;
         if (mobUnlocked) {
             okPos = compute_two_step_front_pos(tx, ty, tz, yaw, kTwoStepDistanceUnits);
+            static int32_t lastCalibArea = -1;
+            static int32_t lastCalibSpecies = -1;
+            int32_t curAreaCalib = g_lastAreaMgrId.load(std::memory_order_acquire);
+            if (hasMobCoords && pickedSpecies > 0 &&
+                (curAreaCalib != lastCalibArea || pickedSpecies != lastCalibSpecies)) {
+                lastCalibArea = curAreaCalib;
+                lastCalibSpecies = pickedSpecies;
+                float px = 0.0f, py = 0.0f, pz = 0.0f;
+                bool hasPlayerPos = false;
+                uintptr_t pAddr = 0;
+                if (is_valid_ptr(reinterpret_cast<void*>(g_lastPlayerInstance.load(std::memory_order_acquire)), pAddr)) {
+                    float np[3] = {0.0f, 0.0f, 0.0f};
+                    std::memcpy(np, reinterpret_cast<const void*>(pAddr + PLAYER_NEXT_POS_OFFSET), sizeof(np));
+                    if (std::isfinite(np[0]) && std::isfinite(np[1]) && std::isfinite(np[2])) {
+                        px = np[0]; py = np[1]; pz = np[2];
+                        hasPlayerPos = true;
+                    }
+                }
+                float ratioX = (hasPlayerPos && std::fabs(px) > 0.01f) ? (static_cast<float>(mobX) / px) : 0.0f;
+                float ratioZ = (hasPlayerPos && std::fabs(pz) > 0.01f) ? (static_cast<float>(mobZ) / pz) : 0.0f;
+                LOGI("MOB_CALIB area=%d species=%d uuid=%d mobXZ=(%d,%d) playerNext=(%.2f,%.2f,%.2f) okP=%d ratioXZ=(%.3f,%.3f) yaw=%.1f",
+                     curAreaCalib, static_cast<int>(pickedSpecies), static_cast<int>(mobUuid),
+                     mobX, mobZ, px, py, pz, hasPlayerPos ? 1 : 0, ratioX, ratioZ, yaw);
+            }
             if (pendingProbeAfterPlayer) {
                 lastLoggedProbeSeq = pendingProbeSeq;
                 pendingProbeAfterPlayer = false;
