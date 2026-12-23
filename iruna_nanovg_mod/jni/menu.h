@@ -38,6 +38,19 @@ struct MenuState {
     int multiSkill = 1;  // 1 - 5 (clamped in hook)
     bool bossLoop = false;
     int howManyMonsterInBoss = 1; // 1 - 10
+    bool mobScannerEnabled = true;
+    int detectedMobCount = 0;
+    int detectedMobSpecies[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    int selectedMobIdx = 0;
+    int32_t selectedMobSpecies = -1;
+    bool mobProbeEnabled = false;
+    int mobProbeSeq = 0;
+    float mobTwoStepX = 0.0f;
+    float mobTwoStepY = 0.0f;
+    float mobTwoStepZ = 0.0f;
+    float mobTwoStepYaw = 0.0f;
+    bool mobTwoStepValid = false;
+    char mobProbeStatus[64] = "Probe Idle";
     float menuAlpha = 0.92f;
     float uiScale = 1.0f;
 
@@ -45,7 +58,7 @@ struct MenuState {
     float panelX = 240.0f;
     float panelY = 80.0f;
     float panelW = 540.0f;
-    float panelH = 565.0f;
+    float panelH = 685.0f;
 
     float hideBtnX = 60.0f;
     float hideBtnY = 140.0f;

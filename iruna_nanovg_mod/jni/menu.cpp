@@ -64,7 +64,7 @@ PanelLayout calcLayout(const MenuState& state) {
                             ? state.uiScale
                             : 1.0f;
     const float baseW = (std::isfinite(state.panelW) && state.panelW >= 240.0f) ? state.panelW : 540.0f;
-    const float baseH = (std::isfinite(state.panelH) && state.panelH >= 240.0f) ? state.panelH : 565.0f;
+    const float baseH = (std::isfinite(state.panelH) && state.panelH >= 240.0f) ? state.panelH : 685.0f;
     PanelLayout p{};
     p.x = std::isfinite(state.panelX) ? state.panelX : 240.0f;
     p.y = std::isfinite(state.panelY) ? state.panelY : 80.0f;
@@ -338,13 +338,26 @@ void initDefaultMenu(MenuState& state) {
     state.multiSkill = 1;
     state.bossLoop = false;
     state.howManyMonsterInBoss = 1;
+    state.mobScannerEnabled = true;
+    state.detectedMobCount = 0;
+    for (int i = 0; i < 8; ++i) state.detectedMobSpecies[i] = 0;
+    state.selectedMobIdx = 0;
+    state.selectedMobSpecies = -1;
+    state.mobProbeEnabled = false;
+    state.mobProbeSeq = 0;
+    state.mobTwoStepX = 0.0f;
+    state.mobTwoStepY = 0.0f;
+    state.mobTwoStepZ = 0.0f;
+    state.mobTwoStepYaw = 0.0f;
+    state.mobTwoStepValid = false;
+    std::snprintf(state.mobProbeStatus, sizeof(state.mobProbeStatus), "Probe Idle");
     state.menuAlpha = 0.92f;
     state.uiScale = 1.0f;
 
     state.panelX = 240.0f;
     state.panelY = 80.0f;
     state.panelW = 540.0f;
-    state.panelH = 565.0f;
+    state.panelH = 685.0f;
 
     state.hideBtnX = 60.0f;
     state.hideBtnY = 140.0f;
@@ -469,6 +482,35 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
                 state.activeSlider = sliderId;
                 applySliderValue(state, sliderId, x, tx, tw);
                 break;
+            }
+
+            // Baris 6: Mob Scanner toggle + Prev/Next ID selector
+            float rScan = p.startY + 6 * (p.rowH + p.rowGap);
+            float halfW = (p.contentW - 10.0f) * 0.5f;
+            if (hitRectPad(x, y, p.contentX, rScan, halfW, p.rowH, rowPad)) {
+                state.mobScannerEnabled = !state.mobScannerEnabled;
+            } else if (hitRectPad(x, y, p.contentX + halfW + 10.0f, rScan, halfW, p.rowH, rowPad)) {
+                int cnt = std::min(state.detectedMobCount, 8);
+                if (cnt > 0) {
+                    state.selectedMobIdx = (state.selectedMobIdx + 1) % cnt;
+                    state.selectedMobSpecies = state.detectedMobSpecies[state.selectedMobIdx];
+                } else {
+                    state.selectedMobIdx = 0;
+                    state.selectedMobSpecies = -1;
+                }
+            }
+
+            // Baris 7: Safe Probe 2-Step toggle / trigger
+            float rProbe = p.startY + 7 * (p.rowH + p.rowGap);
+            if (hitRectPad(x, y, p.contentX, rProbe, p.contentW, p.rowH, rowPad)) {
+                state.mobProbeEnabled = !state.mobProbeEnabled;
+                if (state.mobProbeEnabled) {
+                    state.mobProbeSeq += 1;
+                    std::snprintf(state.mobProbeStatus, sizeof(state.mobProbeStatus),
+                                  "Probe ON (ID=%d)", static_cast<int>(state.selectedMobSpecies));
+                } else {
+                    std::snprintf(state.mobProbeStatus, sizeof(state.mobProbeStatus), "Probe OFF");
+                }
             }
         }
     } else if (action == 2) { // MOVE
@@ -631,6 +673,48 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
         drawSliderRow(vg, p, 3, "UI Scale", sclTxt, (state.uiScale - 0.80f) / 0.45f, font);
         drawToggleRow(vg, p, 4, "Boss Loop", state.bossLoop, font);
         drawSliderRow(vg, p, 5, "How Many Monster In Boss", mobTxt, (state.howManyMonsterInBoss - 1) / 9.0f, font);
+
+        float rScan = p.startY + 6 * (p.rowH + p.rowGap);
+        float halfW = (p.contentW - 10.0f) * 0.5f;
+
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, p.contentX, rScan, halfW, p.rowH, 6.0f);
+        nvgFillColor(vg, state.mobScannerEnabled ? nvgRGBA(24, 158, 92, 235) : nvgRGBA(52, 60, 74, 235));
+        nvgFill(vg);
+        drawText(vg, font, p.contentX + halfW * 0.5f, rScan + p.rowH * 0.5f + 1.0f, 13.0f,
+                 nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE,
+                 state.mobScannerEnabled ? "Mob Scan: ON" : "Mob Scan: OFF");
+
+        char pickTxt[48];
+        if (state.selectedMobSpecies > 0) {
+            std::snprintf(pickTxt, sizeof(pickTxt), "Mob ID: %d (%d/%d)",
+                          static_cast<int>(state.selectedMobSpecies),
+                          state.selectedMobIdx + 1,
+                          std::max(1, std::min(state.detectedMobCount, 8)));
+        } else {
+            std::snprintf(pickTxt, sizeof(pickTxt), "Mob ID: None (%d)", state.detectedMobCount);
+        }
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, p.contentX + halfW + 10.0f, rScan, halfW, p.rowH, 6.0f);
+        nvgFillColor(vg, nvgRGBA(44, 126, 238, 235));
+        nvgFill(vg);
+        drawText(vg, font, p.contentX + halfW + 10.0f + halfW * 0.5f, rScan + p.rowH * 0.5f + 1.0f, 13.0f,
+                 nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, pickTxt);
+
+        float rProbe = p.startY + 7 * (p.rowH + p.rowGap);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, p.contentX, rProbe, p.contentW, p.rowH, 6.0f);
+        nvgFillColor(vg, state.mobProbeEnabled ? nvgRGBA(214, 142, 34, 240) : nvgRGBA(36, 42, 54, 220));
+        nvgFill(vg);
+        char probeLbl[96];
+        if (state.mobTwoStepValid) {
+            std::snprintf(probeLbl, sizeof(probeLbl), "%s | 2Step(%.1f,%.1f)",
+                          state.mobProbeStatus, state.mobTwoStepX, state.mobTwoStepZ);
+        } else {
+            std::snprintf(probeLbl, sizeof(probeLbl), "%s | 2Step(n/a)", state.mobProbeStatus);
+        }
+        drawText(vg, font, p.contentX + 14.0f, rProbe + p.rowH * 0.5f + 1.0f, 13.0f,
+                 nvgRGBA(255, 255, 255, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, probeLbl);
     } else {
         char expTxt[96];
         formatExpiryText(state.authExpiresAtMs, expTxt, sizeof(expTxt));
