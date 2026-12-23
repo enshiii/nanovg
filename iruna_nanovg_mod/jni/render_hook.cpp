@@ -1,4 +1,4 @@
-// Updated RVAs from rva_audit.txt (2026-12) for libil2cpp.so
+// Revised RVAs (2026-12): AreaProbe=1 restored, Player fallback sync & safe get_Instance guard
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <jni.h>
@@ -26,7 +26,7 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "IRUNA_NVG", __VA_ARGS__)
 
 #undef READONLY_AREA_PROBE_MODE
-#define READONLY_AREA_PROBE_MODE 0
+#define READONLY_AREA_PROBE_MODE 1
 
 #ifndef BOSS_LOOP_REENTRY_ENABLED
 #define BOSS_LOOP_REENTRY_ENABLED 1
@@ -439,10 +439,11 @@ void* hook_Player_get_Instance() {
         uintptr_t addr = 0;
         if (is_valid_ptr(player, addr)) {
             g_lastPlayerInstance.store(addr, std::memory_order_release);
+            return player;
         }
-        return player;
     }
-    return nullptr;
+    uintptr_t fallback = g_lastPlayerInstance.load(std::memory_order_acquire);
+    return fallback >= 0x10000ULL ? reinterpret_cast<void*>(fallback) : nullptr;
 }
 
 void hook_Player_Move(void* instance) {
@@ -1219,6 +1220,23 @@ void syncMenuStateToGame() {
         g_gmSpeedOverrideEnabled.store(snap.movementSpeed > 1.0f, std::memory_order_release);
         void* player = resolve_player_instance();
         if (player != nullptr) apply_player_gm_speed(player, snap.movementSpeed);
+    }
+    // Periodic fallback sync so walkthrough & movement speed apply even before Player_Move fires
+    {
+        static uint64_t lastPlayerSyncMs = 0;
+        uint64_t nowSync = nowMonotonicMs();
+        if (nowSync - lastPlayerSyncMs >= 500ULL) {
+            lastPlayerSyncMs = nowSync;
+            void* player = resolve_player_instance();
+            if (player != nullptr) {
+                if (g_playerIsFly.load(std::memory_order_acquire)) {
+                    apply_player_is_fly(player, true);
+                }
+                if (g_gmSpeedOverrideEnabled.load(std::memory_order_acquire)) {
+                    apply_player_gm_speed(player, g_playerGmSpeed.load(std::memory_order_acquire));
+                }
+            }
+        }
     }
     if (snap.multiAttack != g_prevMultiAttack) {
         g_prevMultiAttack = snap.multiAttack;
