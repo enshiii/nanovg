@@ -444,6 +444,17 @@ void* resolve_player_instance() {
     return nullptr;
 }
 
+static inline void mark_player_instance_ready(uintptr_t addr) {
+    g_lastPlayerInstance.store(addr, std::memory_order_release);
+    bool expected = false;
+    if (g_playerInstanceReady.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        uint64_t t = nowMonotonicMs();
+        g_playerReadyAtMs.store(t, std::memory_order_release);
+        LOGI("Player instance ready at %llu ms (addr=0x%llx) -> mob features gated for +5000ms",
+             static_cast<unsigned long long>(t), static_cast<unsigned long long>(addr));
+    }
+}
+
 void sync_player_fields(void* instance) {
     uintptr_t addr = 0;
     if (!is_valid_ptr(instance, addr)) return;
@@ -470,17 +481,6 @@ void sync_player_fields(void* instance) {
     }
     if (g_gmSpeedOverrideEnabled.load(std::memory_order_acquire)) {
         apply_player_gm_speed(instance, g_playerGmSpeed.load(std::memory_order_acquire));
-    }
-}
-
-static inline void mark_player_instance_ready(uintptr_t addr) {
-    g_lastPlayerInstance.store(addr, std::memory_order_release);
-    bool expected = false;
-    if (g_playerInstanceReady.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
-        uint64_t t = nowMonotonicMs();
-        g_playerReadyAtMs.store(t, std::memory_order_release);
-        LOGI("Player instance ready at %llu ms (addr=0x%llx) -> mob features gated for +5000ms",
-             static_cast<unsigned long long>(t), static_cast<unsigned long long>(addr));
     }
 }
 
@@ -648,6 +648,8 @@ static inline bool is_mob_feature_unlocked(uint64_t* outRemainMs = nullptr) {
     if (outRemainMs) *outRemainMs = 0;
     return true;
 }
+
+void hook_MonsterMgr_updateMonsterData(void* instance, int32_t uuid, int32_t species, int32_t intx, int32_t intz, int32_t monopoly);
 
 static void maybe_install_deferred_mob_hooks() {
 #if MOB_SCANNER_SAFE_PROBE_MODE == 1 && defined(__aarch64__)
