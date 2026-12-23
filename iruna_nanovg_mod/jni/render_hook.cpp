@@ -298,7 +298,10 @@ std::atomic<int32_t> g_selectedMobSpecies{-1};
 std::atomic<int32_t> g_lastMobScanAreaId{-1};
 std::atomic<bool> g_mobScannerEnabled{true};
 std::atomic<uintptr_t> g_lastMonsterMgrInst{0};
+std::atomic<uintptr_t> g_libIl2cppBase{0};
 std::atomic<bool> g_playerInstanceReady{false};
+std::atomic<uint64_t> g_playerReadyAtMs{0};
+std::atomic<bool> g_mobHooksInstalled{false};
 std::atomic<bool> g_pendingMobProbeLog{false};
 std::atomic<int> g_pendingMobProbeSeq{0};
 pthread_mutex_t g_mobScanMutex = PTHREAD_MUTEX_INITIALIZER;
@@ -444,7 +447,7 @@ void* resolve_player_instance() {
 void sync_player_fields(void* instance) {
     uintptr_t addr = 0;
     if (!is_valid_ptr(instance, addr)) return;
-    g_playerInstanceReady.store(true, std::memory_order_release);
+    mark_player_instance_ready(addr);
     uintptr_t prevPlayer = g_lastPlayerInstance.exchange(addr, std::memory_order_acq_rel);
 
     bool wasWarp = g_warpJustExecuted.exchange(false, std::memory_order_acq_rel);
@@ -470,13 +473,23 @@ void sync_player_fields(void* instance) {
     }
 }
 
+static inline void mark_player_instance_ready(uintptr_t addr) {
+    g_lastPlayerInstance.store(addr, std::memory_order_release);
+    bool expected = false;
+    if (g_playerInstanceReady.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        uint64_t t = nowMonotonicMs();
+        g_playerReadyAtMs.store(t, std::memory_order_release);
+        LOGI("Player instance ready at %llu ms (addr=0x%llx) -> mob features gated for +5000ms",
+             static_cast<unsigned long long>(t), static_cast<unsigned long long>(addr));
+    }
+}
+
 void* hook_Player_get_Instance() {
     if (orig_Player_get_Instance != nullptr) {
         void* player = orig_Player_get_Instance();
         uintptr_t addr = 0;
         if (is_valid_ptr(player, addr)) {
-            g_lastPlayerInstance.store(addr, std::memory_order_release);
-            g_playerInstanceReady.store(true, std::memory_order_release);
+            mark_player_instance_ready(addr);
         }
         return player;
     }
@@ -621,6 +634,38 @@ bool call_client_socket_change_area(int32_t areaID, int32_t warpX, int32_t warpZ
 }
 
 
+static inline bool is_mob_feature_unlocked(uint64_t* outRemainMs = nullptr) {
+    if (!g_playerInstanceReady.load(std::memory_order_acquire)) {
+        if (outRemainMs) *outRemainMs = 5000ULL;
+        return false;
+    }
+    uint64_t readyAt = g_playerReadyAtMs.load(std::memory_order_acquire);
+    uint64_t now = nowMonotonicMs();
+    if (readyAt == 0 || now < readyAt + 5000ULL) {
+        if (outRemainMs) *outRemainMs = (readyAt == 0) ? 5000ULL : (readyAt + 5000ULL - now);
+        return false;
+    }
+    if (outRemainMs) *outRemainMs = 0;
+    return true;
+}
+
+static void maybe_install_deferred_mob_hooks() {
+#if MOB_SCANNER_SAFE_PROBE_MODE == 1 && defined(__aarch64__)
+    if (g_mobHooksInstalled.load(std::memory_order_acquire)) return;
+    if (!is_mob_feature_unlocked()) return;
+    uintptr_t base = g_libIl2cppBase.load(std::memory_order_acquire);
+    if (base == 0) return;
+    bool expected = false;
+    if (!g_mobHooksInstalled.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
+
+    // Do NOT hook MonsterManager.getInstance (0x2320000) - short getter trampoline corrupts adjacent opcodes
+    int retMonUpdate = DobbyHook(reinterpret_cast<void*>(base + kRvaMonsterMgrUpdateData),
+                                 reinterpret_cast<void*>(hook_MonsterMgr_updateMonsterData),
+                                 reinterpret_cast<void**>(&orig_MonsterMgr_updateMonsterData));
+    LOGI("DobbyHook [MOB_SCAN DEFERRED +5s] MonsterManager.updateMonsterData ret=%d", retMonUpdate);
+#endif
+}
+
 static void reset_detected_mobs(int32_t newAreaId) {
     pthread_mutex_lock(&g_mobScanMutex);
     std::memset(g_detectedMobs, 0, sizeof(g_detectedMobs));
@@ -631,7 +676,7 @@ static void reset_detected_mobs(int32_t newAreaId) {
 }
 
 static bool compute_two_step_front_pos(float& outX, float& outY, float& outZ, float& outYawDeg, float stepUnits) {
-    if (!g_playerInstanceReady.load(std::memory_order_acquire)) return false;
+    if (!is_mob_feature_unlocked()) return false;
     uintptr_t addr = g_lastPlayerInstance.load(std::memory_order_acquire);
     void* rawPlayer = reinterpret_cast<void*>(addr);
     uintptr_t validAddr = 0;
@@ -717,12 +762,14 @@ void* hook_MonsterMgr_getInstance() {
 }
 
 void hook_MonsterMgr_updateMonsterData(void* instance, int32_t uuid, int32_t species, int32_t intx, int32_t intz, int32_t monopoly) {
-    uintptr_t addr = 0;
-    if (is_valid_ptr(instance, addr)) {
-        g_lastMonsterMgrInst.store(addr, std::memory_order_release);
-    }
-    if (g_mobScannerEnabled.load(std::memory_order_acquire) && isLoggedInAtomic()) {
-        record_detected_mob(uuid, species, intx, intz, monopoly);
+    if (is_mob_feature_unlocked()) {
+        uintptr_t addr = 0;
+        if (is_valid_ptr(instance, addr)) {
+            g_lastMonsterMgrInst.store(addr, std::memory_order_release);
+        }
+        if (g_mobScannerEnabled.load(std::memory_order_acquire) && isLoggedInAtomic()) {
+            record_detected_mob(uuid, species, intx, intz, monopoly);
+        }
     }
     if (orig_MonsterMgr_updateMonsterData) {
         orig_MonsterMgr_updateMonsterData(instance, uuid, species, intx, intz, monopoly);
@@ -1386,25 +1433,29 @@ void syncMenuStateToGame() {
         int v = snap.multiSkill < 1 ? 1 : (snap.multiSkill > 5 ? 5 : snap.multiSkill);
         g_skillUseRepeat.store(v, std::memory_order_release);
     }
-    g_mobScannerEnabled.store(snap.mobScannerEnabled, std::memory_order_release);
+    maybe_install_deferred_mob_hooks();
+    uint64_t remainMobMs = 0;
+    bool mobUnlocked = is_mob_feature_unlocked(&remainMobMs);
+    g_mobScannerEnabled.store(mobUnlocked && snap.mobScannerEnabled, std::memory_order_release);
     {
         int localSpecies[8] = {0};
         int cnt = 0;
         int copyN = 0;
-        pthread_mutex_lock(&g_mobScanMutex);
-        cnt = g_detectedMobCount.load(std::memory_order_acquire);
-        copyN = cnt < 8 ? cnt : 8;
-        for (int i = 0; i < copyN; ++i) {
-            localSpecies[i] = g_detectedMobs[i].species;
+        if (mobUnlocked) {
+            pthread_mutex_lock(&g_mobScanMutex);
+            cnt = g_detectedMobCount.load(std::memory_order_acquire);
+            copyN = cnt < 8 ? cnt : 8;
+            for (int i = 0; i < copyN; ++i) {
+                localSpecies[i] = g_detectedMobs[i].species;
+            }
+            pthread_mutex_unlock(&g_mobScanMutex);
         }
-        pthread_mutex_unlock(&g_mobScanMutex);
 
         int idx = snap.selectedMobIdx;
         if (idx < 0 || idx >= copyN) idx = 0;
         int32_t pickedSpecies = (copyN > 0) ? localSpecies[idx] : -1;
         g_selectedMobSpecies.store(pickedSpecies, std::memory_order_release);
 
-        bool playerReady = g_playerInstanceReady.load(std::memory_order_acquire);
         float tx = 0.0f, ty = 0.0f, tz = 0.0f, yaw = 0.0f;
         bool okPos = false;
         static int lastLoggedProbeSeq = -1;
@@ -1419,7 +1470,7 @@ void syncMenuStateToGame() {
         }
 
         bool shouldLogProbe = false;
-        if (playerReady) {
+        if (mobUnlocked) {
             okPos = compute_two_step_front_pos(tx, ty, tz, yaw, kTwoStepDistanceUnits);
             if (pendingProbeAfterPlayer) {
                 lastLoggedProbeSeq = pendingProbeSeq;
@@ -1441,17 +1492,23 @@ void syncMenuStateToGame() {
             g_menu.mobTwoStepY = ty;
             g_menu.mobTwoStepZ = tz;
             g_menu.mobTwoStepYaw = yaw;
-            if (!playerReady) {
-                std::snprintf(g_menu.mobProbeStatus, sizeof(g_menu.mobProbeStatus),
-                              "Pending Player...");
+            if (!mobUnlocked) {
+                if (!g_playerInstanceReady.load(std::memory_order_acquire)) {
+                    std::snprintf(g_menu.mobProbeStatus, sizeof(g_menu.mobProbeStatus),
+                                  "Pending Player...");
+                } else {
+                    std::snprintf(g_menu.mobProbeStatus, sizeof(g_menu.mobProbeStatus),
+                                  "Pending +%.1fs...", static_cast<double>(remainMobMs) / 1000.0);
+                }
             } else if (shouldLogProbe) {
-                LOGI("MOB_PROBE_2STEP seq=%d area=%d species=%d ok=%d pos=(%.2f,%.2f,%.2f) yaw=%.1f (AFTER PLAYER)",
+                int32_t logSpecies = (pickedSpecies > 0) ? pickedSpecies : pendingProbeSpecies;
+                LOGI("MOB_PROBE_2STEP seq=%d area=%d species=%d ok=%d pos=(%.2f,%.2f,%.2f) yaw=%.1f (AFTER PLAYER +5s)",
                      lastLoggedProbeSeq,
                      g_lastAreaMgrId.load(std::memory_order_acquire),
-                     static_cast<int>(pendingProbeSpecies),
+                     static_cast<int>(logSpecies),
                      okPos ? 1 : 0, tx, ty, tz, yaw);
                 std::snprintf(g_menu.mobProbeStatus, sizeof(g_menu.mobProbeStatus),
-                              "Logged #%d (ID=%d)", lastLoggedProbeSeq, static_cast<int>(pendingProbeSpecies));
+                              "Logged #%d (ID=%d)", lastLoggedProbeSeq, static_cast<int>(logSpecies));
             }
         }
     }
@@ -1837,6 +1894,7 @@ void* gameHookThread(void*) {
         sleep(1);
     }
     uintptr_t base = getLibBase(kTargetLibName);
+    g_libIl2cppBase.store(base, std::memory_order_release);
     LOGI("libil2cpp base=%p", reinterpret_cast<void*>(base));
 
 #if defined(__aarch64__)
@@ -2016,15 +2074,7 @@ void* gameHookThread(void*) {
     }
 #endif
 #if MOB_SCANNER_SAFE_PROBE_MODE == 1
-        int retMonGetInst = DobbyHook(reinterpret_cast<void*>(base + kRvaMonsterMgrGetInstance),
-                                      reinterpret_cast<void*>(hook_MonsterMgr_getInstance),
-                                      reinterpret_cast<void**>(&orig_MonsterMgr_getInstance));
-        LOGI("DobbyHook [MOB_SCAN] MonsterManager.getInstance ret=%d", retMonGetInst);
-
-        int retMonUpdate = DobbyHook(reinterpret_cast<void*>(base + kRvaMonsterMgrUpdateData),
-                                     reinterpret_cast<void*>(hook_MonsterMgr_updateMonsterData),
-                                     reinterpret_cast<void**>(&orig_MonsterMgr_updateMonsterData));
-        LOGI("DobbyHook [MOB_SCAN] MonsterManager.updateMonsterData ret=%d", retMonUpdate);
+        LOGI("MOB_SCANNER_SAFE_PROBE_MODE=1 (updateMonsterData deferred until Player +5000ms; getInstance unhooked)");
 #else
         LOGI("MOB_SCANNER_SAFE_PROBE_MODE=0 (disabled)");
 #endif
