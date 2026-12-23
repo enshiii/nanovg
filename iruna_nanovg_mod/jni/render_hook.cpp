@@ -1,4 +1,4 @@
-// Revised RVAs (2026-12): AreaProbe=1 restored, Player fallback sync & safe get_Instance guard
+// Patch (2026-12): READONLY_AREA_PROBE_MODE=0 & detached gameSyncThread outside eglSwapBuffers
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <jni.h>
@@ -26,7 +26,7 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "IRUNA_NVG", __VA_ARGS__)
 
 #undef READONLY_AREA_PROBE_MODE
-#define READONLY_AREA_PROBE_MODE 1
+#define READONLY_AREA_PROBE_MODE 0
 
 #ifndef BOSS_LOOP_REENTRY_ENABLED
 #define BOSS_LOOP_REENTRY_ENABLED 1
@@ -116,6 +116,9 @@ MenuState g_menu;
 pthread_mutex_t g_menuMutex = PTHREAD_MUTEX_INITIALIZER;
 std::atomic<bool> g_loggedIn{false};
 std::atomic<bool> g_inRenderFrame{false};
+std::atomic<bool> g_gameHooksReady{false};
+std::atomic<bool> g_syncThreadStarted{false};
+std::atomic<bool> g_syncThreadStop{false};
 
 std::atomic<int> g_lastSeenWarpId{-1};
 std::atomic<int> g_pendingWarpId{-1};
@@ -1463,6 +1466,14 @@ void ensureInit() {
         g_prevBossLoop = !g_menu.bossLoop;
     }
     g_inited = true;
+    bool expectedSync = false;
+    if (g_syncThreadStarted.compare_exchange_strong(expectedSync, true, std::memory_order_acq_rel)) {
+        pthread_t tSync{};
+        if (pthread_create(&tSync, nullptr, gameSyncThread, nullptr) == 0) {
+            pthread_detach(tSync);
+            LOGI("gameSyncThread detached started");
+        }
+    }
 }
 
 EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
@@ -1600,19 +1611,24 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
         }
     }
 
-    EGLBoolean swapRet = orig_eglSwapBuffers(dpy, surface);
-
-    if (g_inited && eglGetCurrentContext() != EGL_NO_CONTEXT && surface != EGL_NO_SURFACE) {
-        static uint64_t lastSyncMs = 0;
-        uint64_t nowMs = nowMonotonicMs();
-        if (nowMs - lastSyncMs >= 50ULL) {
-            lastSyncMs = nowMs;
-            syncMenuStateToGame();
-            flushQueuedChangeAreaOnMainThread();
-        }
+    if (orig_eglSwapBuffers == nullptr) {
+        return EGL_FALSE;
     }
+    return orig_eglSwapBuffers(dpy, surface);
+}
 
-    return swapRet;
+void* gameSyncThread(void*) {
+    while (!g_syncThreadStop.load(std::memory_order_acquire)) {
+        usleep(100000); // 100ms tick outside UnityGfxDeviceW swap path
+        if (!g_inited || !g_gameHooksReady.load(std::memory_order_acquire)) {
+            continue;
+        }
+        if (g_inRenderFrame.load(std::memory_order_acquire)) {
+            continue;
+        }
+        syncMenuStateToGame();
+    }
+    return nullptr;
 }
 
 void* eglHookThread(void*) {
@@ -1830,7 +1846,8 @@ int retSockArea = DobbyHook(reinterpret_cast<void*>(base + kRvaClientSocketChang
 #endif
     }
 #endif
-    LOGI("Game hooks done");
+    g_gameHooksReady.store(true, std::memory_order_release);
+    LOGI("Game hooks done (g_gameHooksReady=1)");
     return nullptr;
 }
 } // namespace
