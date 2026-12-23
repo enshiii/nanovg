@@ -1,4 +1,4 @@
-// Patch (2026-12): READONLY_AREA_PROBE_MODE=0 & detached gameSyncThread outside eglSwapBuffers
+// Patch v4 (2026-12): Move IL2CPP/game calls out of gameSyncThread into hook_Player_Move + orig_* guards
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <jni.h>
@@ -119,6 +119,9 @@ std::atomic<bool> g_inRenderFrame{false};
 std::atomic<bool> g_gameHooksReady{false};
 std::atomic<bool> g_syncThreadStarted{false};
 std::atomic<bool> g_syncThreadStop{false};
+std::atomic<bool> g_playerFieldsDirty{false};
+std::atomic<bool> g_bossLoopClearRequested{false};
+std::atomic<uint64_t> g_playerMoveTickCount{0};
 
 std::atomic<int> g_lastSeenWarpId{-1};
 std::atomic<int> g_pendingWarpId{-1};
@@ -358,6 +361,20 @@ uintptr_t getLibBase(const char* name) {
     return base;
 }
 
+bool is_valid_fn_ptr(const void* fn) {
+#if defined(__aarch64__)
+    if (fn == nullptr) return false;
+    uintptr_t addr = reinterpret_cast<uintptr_t>(fn);
+    if (addr < 0x10000ULL || addr >= 0x0000800000000000ULL || (addr & 0x3ULL) != 0) {
+        return false;
+    }
+    return true;
+#else
+    (void)fn;
+    return false;
+#endif
+}
+
 bool is_valid_ptr(void* instance, uintptr_t& outAddr) {
 #if defined(__aarch64__)
     if (instance == nullptr) return false;
@@ -392,7 +409,7 @@ bool apply_player_gm_speed(void* instance, float speed) {
 
 void* resolve_player_instance() {
 #if defined(__aarch64__)
-    if (orig_Player_get_Instance != nullptr) {
+    if (is_valid_fn_ptr(reinterpret_cast<const void*>(orig_Player_get_Instance))) {
         void* player = orig_Player_get_Instance();
         uintptr_t addr = 0;
         if (is_valid_ptr(player, addr)) {
@@ -449,9 +466,201 @@ void* hook_Player_get_Instance() {
     return fallback >= 0x10000ULL ? reinterpret_cast<void*>(fallback) : nullptr;
 }
 
-void hook_Player_Move(void* instance) {
+void apply_game_thread_sync_in_player_move(void* instance) {
+    g_playerMoveTickCount.fetch_add(1, std::memory_order_relaxed);
+    uintptr_t instAddr = 0;
+    if (is_valid_ptr(instance, instAddr)) {
+        g_lastPlayerInstance.store(instAddr, std::memory_order_release);
+    }
+
+    if (g_bossLoopClearRequested.exchange(false, std::memory_order_acq_rel)) {
+        g_bossDeadPending.store(false, std::memory_order_release);
+        g_waitReturnLatch.store(false, std::memory_order_release);
+        g_reentryPending.store(false, std::memory_order_release);
+        g_inExitTransition.store(false, std::memory_order_release);
+        g_candidateTransitAreaId.store(-1, std::memory_order_release);
+        g_exitedViaTransit.store(false, std::memory_order_release);
+        g_bossLoopReadyToReenter.store(false, std::memory_order_release);
+        g_bossDefeatCount.store(0, std::memory_order_release);
+        g_monsterDrawHits.store(0, std::memory_order_release);
+        g_reentryCount.store(0, std::memory_order_release);
+        g_changeAreaInFlight.store(false, std::memory_order_release);
+        g_pendingReentryAreaId.store(-1, std::memory_order_release);
+    }
+
     sync_player_fields(instance);
-    if (orig_Player_Move != nullptr) {
+
+    if (!isLoggedInAtomic()) return;
+
+    int warpId = g_pendingWarpId.exchange(-1, std::memory_order_acq_rel);
+    if (warpId == 0) {
+        call_set_warp(TARGET_WARP8_AREA_ID, TARGET_WARP8_X, TARGET_WARP8_Z);
+    } else if (warpId == 1) {
+        call_set_warp(TARGET_WARP9_AREA_ID, TARGET_WARP9_X, TARGET_WARP9_Z);
+    }
+
+    if (g_bossLoopEnabled.load(std::memory_order_acquire) &&
+        g_bossWarpDirectQueued.load(std::memory_order_acquire)) {
+        uint64_t now = nowMonotonicMs();
+        if (now >= g_bossWarpDirectExecuteAtMs.load(std::memory_order_acquire)) {
+            g_bossWarpDirectQueued.store(false, std::memory_order_release);
+            uint64_t lastDirect = g_bossWarpDirectLastMs.load(std::memory_order_acquire);
+            if (g_bossWarpStoreValid.load(std::memory_order_acquire) &&
+                (lastDirect == 0 || (now - lastDirect) >= 1000ULL)) {
+                int32_t areaId = g_bossWarpStoreAreaId.load(std::memory_order_acquire);
+                int32_t wx = g_bossWarpStoreX.load(std::memory_order_acquire);
+                int32_t wz = g_bossWarpStoreZ.load(std::memory_order_acquire);
+                uintptr_t wInst = g_bossWarpStoreInst.load(std::memory_order_acquire);
+                uintptr_t validAddr = 0;
+                if (areaId > 0 &&
+                    is_valid_ptr(reinterpret_cast<void*>(wInst), validAddr) &&
+                    is_valid_fn_ptr(reinterpret_cast<const void*>(orig_setWarp))) {
+                    g_bossWarpDirectLastMs.store(now, std::memory_order_release);
+                    int dCount = g_bossWarpDirectCount.fetch_add(1, std::memory_order_acq_rel) + 1;
+                    g_changeAreaInFlight.store(false, std::memory_order_release);
+                    g_warpJustExecuted.store(true, std::memory_order_release);
+                    orig_setWarp(reinterpret_cast<void*>(validAddr), areaId, wx, wz);
+                    LOGI("BossWarpStore direct setWarp #%d inst=0x%llx areaID=%d (%d,%d)",
+                         dCount, static_cast<unsigned long long>(validAddr), areaId, wx, wz);
+                }
+            }
+        }
+    }
+
+    if (g_bossLoopEnabled.load(std::memory_order_acquire) &&
+        g_bossDeadPending.load(std::memory_order_acquire)) {
+        uint64_t now = nowMonotonicMs();
+        uint64_t triggerAt = g_bossLoopTriggerTimeMs.load(std::memory_order_acquire);
+        if (now >= triggerAt) {
+            int32_t curArea = g_lastAreaMgrId.load(std::memory_order_acquire);
+            int32_t bossArea = g_lastBossAreaId.load(std::memory_order_acquire);
+            int32_t retArea = g_lastReturnAreaId.load(std::memory_order_acquire);
+            int32_t candTransit = g_candidateTransitAreaId.load(std::memory_order_acquire);
+            uint64_t candSince = g_candidateTransitSinceMs.load(std::memory_order_acquire);
+            bool inExit = g_inExitTransition.load(std::memory_order_acquire);
+
+            if (inExit && candTransit > 0 && curArea == candTransit &&
+                candSince > 0 && (now - candSince) >= TRANSIT_SETTLE_WINDOW_MS) {
+                g_lastReturnAreaId.store(candTransit, std::memory_order_release);
+                retArea = candTransit;
+                g_candidateTransitAreaId.store(-1, std::memory_order_release);
+                g_inExitTransition.store(false, std::memory_order_release);
+                g_exitedViaTransit.store(false, std::memory_order_release);
+                g_bossLoopReadyToReenter.store(true, std::memory_order_release);
+                inExit = false;
+                LOGI("BossLoop no-transit fallback settled area=%d", curArea);
+            }
+
+            bool ready = g_bossLoopReadyToReenter.load(std::memory_order_acquire) &&
+                         (curArea > 0) && (curArea != bossArea) && !inExit;
+            g_bossDeadPending.store(false, std::memory_order_release);
+            if (ready) {
+                g_bossLoopReadyToReenter.store(false, std::memory_order_release);
+                g_waitReturnLatch.store(false, std::memory_order_release);
+                if (bossArea > 0 && (retArea <= 0 || curArea == retArea)) {
+                    g_reentryExecuteAtMs.store(now + BOSS_LOOP_REENTRY_DELAY_MS, std::memory_order_release);
+                    g_reentryPending.store(true, std::memory_order_release);
+                    LOGI("BossLoop re-entry queued targetBoss=%d areaMgr=%d delay=%llu ms",
+                         bossArea, curArea, static_cast<unsigned long long>(BOSS_LOOP_REENTRY_DELAY_MS));
+                }
+            } else if (bossArea > 0) {
+                g_waitReturnLatch.store(true, std::memory_order_release);
+                LOGI("BossLoop latch armed waiting return from transit cur=%d candT=%d boss=%d ret=%d",
+                     curArea, candTransit, bossArea, retArea);
+            }
+            LOGI("BossLoop skip auto-warp (safe mode) ready=%d latch=%d inExit=%d areaMgr=%d entry=%d lastBossArea=%d retArea=%d",
+                 ready ? 1 : 0,
+                 g_waitReturnLatch.load(std::memory_order_acquire) ? 1 : 0,
+                 inExit ? 1 : 0, curArea,
+                 g_lastEntryAreaId.load(std::memory_order_acquire),
+                 bossArea, retArea);
+        }
+    }
+
+    if (g_bossLoopEnabled.load(std::memory_order_acquire) &&
+        g_reentryPending.load(std::memory_order_acquire)) {
+        uint64_t now = nowMonotonicMs();
+        uint64_t lastAreaChange = g_lastAreaChangeMs.load(std::memory_order_acquire);
+        bool settleOk = (lastAreaChange == 0) || ((now - lastAreaChange) >= REENTRY_SETTLE_AFTER_AREA_MS);
+        if (now >= g_reentryExecuteAtMs.load(std::memory_order_acquire) && settleOk) {
+            g_reentryPending.store(false, std::memory_order_release);
+            int32_t curArea = g_lastAreaMgrId.load(std::memory_order_acquire);
+            int32_t bossArea = g_lastBossAreaId.load(std::memory_order_acquire);
+            int32_t retArea = g_lastReturnAreaId.load(std::memory_order_acquire);
+            int32_t candTransit = g_candidateTransitAreaId.load(std::memory_order_acquire);
+            bool inExit = g_inExitTransition.load(std::memory_order_acquire);
+            int32_t targetBoss = bossArea;
+            if (targetBoss <= 0 && g_bossWarpStoreValid.load(std::memory_order_acquire)) {
+                targetBoss = g_bossWarpStoreAreaId.load(std::memory_order_acquire);
+            }
+            bool areaOk = (targetBoss > 0) && (curArea > 0) && (curArea != targetBoss) &&
+                          !inExit && (curArea != candTransit) && (retArea <= 0 || curArea == retArea);
+            if (bossArea <= 0 && targetBoss > 0) {
+                bossArea = targetBoss;
+            }
+            bool hasBossChangeArea = g_hasBossChangeAreaCoords.load(std::memory_order_acquire) &&
+                                     (g_lastBossChangeAreaId.load(std::memory_order_acquire) == bossArea);
+            uintptr_t bossSockInst = g_lastBossChangeAreaInst.load(std::memory_order_acquire);
+            int32_t warpX = hasBossChangeArea ? g_lastBossChangeAreaX.load(std::memory_order_acquire) : BOSS_LOOP_REENTRY_WARP_X;
+            int32_t warpZ = hasBossChangeArea ? g_lastBossChangeAreaZ.load(std::memory_order_acquire) : BOSS_LOOP_REENTRY_WARP_Z;
+#if BOSS_LOOP_REENTRY_ENABLED == 1
+            uint64_t lastSent = g_lastReentrySentMs.load(std::memory_order_acquire);
+            int32_t lastTarget = g_lastReentryTargetArea.load(std::memory_order_acquire);
+            bool gapOk = (lastSent == 0) || (lastTarget != bossArea) || ((now - lastSent) >= BOSS_LOOP_REENTRY_GAP_MS);
+            bool notInFlight = !g_changeAreaInFlight.load(std::memory_order_acquire);
+            int curReentryCount = g_reentryCount.load(std::memory_order_acquire);
+            bool underLimit = (BOSS_LOOP_MAX_REENTRY_ATTEMPTS <= 0) || (curReentryCount < BOSS_LOOP_MAX_REENTRY_ATTEMPTS);
+            if (!hasBossChangeArea && g_bossWarpStoreValid.load(std::memory_order_acquire) &&
+                g_bossWarpStoreAreaId.load(std::memory_order_acquire) == bossArea) {
+                warpX = g_bossWarpStoreX.load(std::memory_order_acquire);
+                warpZ = g_bossWarpStoreZ.load(std::memory_order_acquire);
+                hasBossChangeArea = true;
+            }
+            bool storeMatchesBoss = g_bossWarpStoreValid.load(std::memory_order_acquire) &&
+                                    (g_bossWarpStoreAreaId.load(std::memory_order_acquire) == bossArea);
+            if (areaOk && gapOk && notInFlight && underLimit && (hasBossChangeArea || storeMatchesBoss)) {
+                g_lastReentrySentMs.store(now, std::memory_order_release);
+                g_lastReentryTargetArea.store(bossArea, std::memory_order_release);
+                int rCount = g_reentryCount.fetch_add(1, std::memory_order_acq_rel) + 1;
+                uintptr_t swInst = g_bossWarpStoreInst.load(std::memory_order_acquire);
+                uintptr_t validWarpAddr = 0;
+                bool canSetWarp = storeMatchesBoss &&
+                                  is_valid_fn_ptr(reinterpret_cast<const void*>(orig_setWarp)) &&
+                                  is_valid_ptr(reinterpret_cast<void*>(swInst), validWarpAddr);
+                if (canSetWarp) {
+                    int32_t sx = g_bossWarpStoreX.load(std::memory_order_acquire);
+                    int32_t sz = g_bossWarpStoreZ.load(std::memory_order_acquire);
+                    g_changeAreaInFlight.store(true, std::memory_order_release);
+                    g_changeAreaInFlightSinceMs.store(now, std::memory_order_release);
+                    g_pendingReentryAreaId.store(bossArea, std::memory_order_release);
+                    g_warpJustExecuted.store(true, std::memory_order_release);
+                    orig_setWarp(reinterpret_cast<void*>(validWarpAddr), bossArea, sx, sz);
+                    LOGI("BossLoop RE-ENTRY #%d setWarp areaID=%d (%d,%d) inst=0x%llx from=%d",
+                         rCount, bossArea, sx, sz, static_cast<unsigned long long>(validWarpAddr), curArea);
+                } else {
+                    LOGI("BossLoop RE-ENTRY skipped: setWarp unavailable or BossWarpStore invalid (store=%d inst=0x%llx)",
+                         storeMatchesBoss ? 1 : 0, static_cast<unsigned long long>(swInst));
+                }
+            } else {
+                LOGI("BossLoop RE-ENTRY aborted areaOk=%d gapOk=%d inflight=%d underLimit=%d(%d/%d) hasBossCA=%d inst=0x%llx cur=%d boss=%d ret=%d",
+                     areaOk ? 1 : 0, gapOk ? 1 : 0, notInFlight ? 0 : 1,
+                     underLimit ? 1 : 0, curReentryCount, BOSS_LOOP_MAX_REENTRY_ATTEMPTS,
+                     hasBossChangeArea ? 1 : 0,
+                     static_cast<unsigned long long>(bossSockInst), curArea, bossArea, retArea);
+            }
+#else
+            LOGI("BossLoop RE-ENTRY dry-run (SAFE) areaOk=%d hasBossCA=%d inst=0x%llx ca=(%d,%d) cur=%d boss=%d ret=%d",
+                 areaOk ? 1 : 0, hasBossChangeArea ? 1 : 0,
+                 static_cast<unsigned long long>(bossSockInst), warpX, warpZ,
+                 curArea, bossArea, retArea);
+#endif
+        }
+    }
+}
+
+void hook_Player_Move(void* instance) {
+    apply_game_thread_sync_in_player_move(instance);
+    if (is_valid_fn_ptr(reinterpret_cast<const void*>(orig_Player_Move))) {
         orig_Player_Move(instance);
     }
 }
@@ -487,8 +696,8 @@ void hook_setWarp(void* instance, int areaID, int warpX, int warpZ) {
 
 bool call_set_warp(int32_t areaID, int32_t warpX, int32_t warpZ) {
 #if defined(__aarch64__)
-    if (orig_setWarp == nullptr) {
-        LOGI("setWarp skipped: orig_setWarp is null");
+    if (!is_valid_fn_ptr(reinterpret_cast<const void*>(orig_setWarp))) {
+        LOGI("setWarp skipped: orig_setWarp invalid/null");
         return false;
     }
     int32_t bossArea = g_lastBossAreaId.load(std::memory_order_acquire);
@@ -530,8 +739,8 @@ bool call_set_warp(int32_t areaID, int32_t warpX, int32_t warpZ) {
 
 bool call_client_socket_change_area(int32_t areaID, int32_t warpX, int32_t warpZ) {
 #if defined(__aarch64__)
-    if (orig_ClientSocketChangeArea == nullptr) {
-        LOGI("ChangeArea skipped: orig_ClientSocketChangeArea is null");
+    if (!is_valid_fn_ptr(reinterpret_cast<const void*>(orig_ClientSocketChangeArea))) {
+        LOGI("ChangeArea skipped: orig_ClientSocketChangeArea invalid/null");
         return false;
     }
     uint64_t now = nowMonotonicMs();
@@ -1214,32 +1423,13 @@ void syncMenuStateToGame() {
     if (snap.walkthrough != g_prevWalkthrough) {
         g_prevWalkthrough = snap.walkthrough;
         g_playerIsFly.store(snap.walkthrough, std::memory_order_release);
-        void* player = resolve_player_instance();
-        if (player != nullptr) apply_player_is_fly(player, snap.walkthrough);
+        g_playerFieldsDirty.store(true, std::memory_order_release);
     }
     if (snap.movementSpeed != g_prevMoveSpeed) {
         g_prevMoveSpeed = snap.movementSpeed;
         g_playerGmSpeed.store(snap.movementSpeed, std::memory_order_release);
         g_gmSpeedOverrideEnabled.store(snap.movementSpeed > 1.0f, std::memory_order_release);
-        void* player = resolve_player_instance();
-        if (player != nullptr) apply_player_gm_speed(player, snap.movementSpeed);
-    }
-    // Periodic fallback sync so walkthrough & movement speed apply even before Player_Move fires
-    {
-        static uint64_t lastPlayerSyncMs = 0;
-        uint64_t nowSync = nowMonotonicMs();
-        if (nowSync - lastPlayerSyncMs >= 500ULL) {
-            lastPlayerSyncMs = nowSync;
-            void* player = resolve_player_instance();
-            if (player != nullptr) {
-                if (g_playerIsFly.load(std::memory_order_acquire)) {
-                    apply_player_is_fly(player, true);
-                }
-                if (g_gmSpeedOverrideEnabled.load(std::memory_order_acquire)) {
-                    apply_player_gm_speed(player, g_playerGmSpeed.load(std::memory_order_acquire));
-                }
-            }
-        }
+        g_playerFieldsDirty.store(true, std::memory_order_release);
     }
     if (snap.multiAttack != g_prevMultiAttack) {
         g_prevMultiAttack = snap.multiAttack;
@@ -1263,18 +1453,7 @@ void syncMenuStateToGame() {
         g_prevBossLoop = snap.bossLoop;
         g_bossLoopEnabled.store(snap.bossLoop, std::memory_order_release);
         if (!snap.bossLoop) {
-            g_bossDeadPending.store(false, std::memory_order_release);
-            g_waitReturnLatch.store(false, std::memory_order_release);
-            g_reentryPending.store(false, std::memory_order_release);
-            g_inExitTransition.store(false, std::memory_order_release);
-            g_candidateTransitAreaId.store(-1, std::memory_order_release);
-            g_exitedViaTransit.store(false, std::memory_order_release);
-            g_bossLoopReadyToReenter.store(false, std::memory_order_release);
-            g_bossDefeatCount.store(0, std::memory_order_release);
-            g_monsterDrawHits.store(0, std::memory_order_release);
-            g_reentryCount.store(0, std::memory_order_release);
-            g_changeAreaInFlight.store(false, std::memory_order_release);
-            g_pendingReentryAreaId.store(-1, std::memory_order_release);
+            g_bossLoopClearRequested.store(true, std::memory_order_release);
         }
         LOGI("BossLoop %s (reentry_cfg=%d, mode=%d)",
              snap.bossLoop ? "ON" : "OFF",
@@ -1283,168 +1462,6 @@ void syncMenuStateToGame() {
     }
     int targetMobs = snap.howManyMonsterInBoss < 1 ? 1 : (snap.howManyMonsterInBoss > 10 ? 10 : snap.howManyMonsterInBoss);
     g_howManyMonsterInBoss.store(targetMobs, std::memory_order_release);
-
-    int warpId = g_pendingWarpId.exchange(-1, std::memory_order_acq_rel);
-    if (warpId == 0) {
-        call_set_warp(TARGET_WARP8_AREA_ID, TARGET_WARP8_X, TARGET_WARP8_Z);
-    } else if (warpId == 1) {
-        call_set_warp(TARGET_WARP9_AREA_ID, TARGET_WARP9_X, TARGET_WARP9_Z);
-    }
-
-    if (g_bossLoopEnabled.load(std::memory_order_acquire) &&
-        g_bossWarpDirectQueued.load(std::memory_order_acquire)) {
-        uint64_t now = nowMonotonicMs();
-        if (now >= g_bossWarpDirectExecuteAtMs.load(std::memory_order_acquire)) {
-            g_bossWarpDirectQueued.store(false, std::memory_order_release);
-            uint64_t lastDirect = g_bossWarpDirectLastMs.load(std::memory_order_acquire);
-            if (g_bossWarpStoreValid.load(std::memory_order_acquire) &&
-                (lastDirect == 0 || (now - lastDirect) >= 1000ULL)) {
-                int32_t areaId = g_bossWarpStoreAreaId.load(std::memory_order_acquire);
-                int32_t wx = g_bossWarpStoreX.load(std::memory_order_acquire);
-                int32_t wz = g_bossWarpStoreZ.load(std::memory_order_acquire);
-                uintptr_t wInst = g_bossWarpStoreInst.load(std::memory_order_acquire);
-                uintptr_t validAddr = 0;
-                if (areaId > 0 && is_valid_ptr(reinterpret_cast<void*>(wInst), validAddr) && orig_setWarp != nullptr) {
-                    g_bossWarpDirectLastMs.store(now, std::memory_order_release);
-                    int dCount = g_bossWarpDirectCount.fetch_add(1, std::memory_order_acq_rel) + 1;
-                    g_changeAreaInFlight.store(false, std::memory_order_release);
-                    g_warpJustExecuted.store(true, std::memory_order_release);
-                    orig_setWarp(reinterpret_cast<void*>(validAddr), areaId, wx, wz);
-                    LOGI("BossWarpStore direct setWarp #%d inst=0x%llx areaID=%d (%d,%d)",
-                         dCount, static_cast<unsigned long long>(validAddr), areaId, wx, wz);
-                }
-            }
-        }
-    }
-
-    if (g_bossLoopEnabled.load(std::memory_order_acquire) &&
-        g_bossDeadPending.load(std::memory_order_acquire)) {
-        uint64_t now = nowMonotonicMs();
-        uint64_t triggerAt = g_bossLoopTriggerTimeMs.load(std::memory_order_acquire);
-        if (now >= triggerAt) {
-            int32_t curArea = g_lastAreaMgrId.load(std::memory_order_acquire);
-            int32_t bossArea = g_lastBossAreaId.load(std::memory_order_acquire);
-            int32_t retArea = g_lastReturnAreaId.load(std::memory_order_acquire);
-            int32_t candTransit = g_candidateTransitAreaId.load(std::memory_order_acquire);
-            uint64_t candSince = g_candidateTransitSinceMs.load(std::memory_order_acquire);
-            bool inExit = g_inExitTransition.load(std::memory_order_acquire);
-
-            if (inExit && candTransit > 0 && curArea == candTransit &&
-                candSince > 0 && (now - candSince) >= TRANSIT_SETTLE_WINDOW_MS) {
-                g_lastReturnAreaId.store(candTransit, std::memory_order_release);
-                retArea = candTransit;
-                g_candidateTransitAreaId.store(-1, std::memory_order_release);
-                g_inExitTransition.store(false, std::memory_order_release);
-                g_exitedViaTransit.store(false, std::memory_order_release);
-                g_bossLoopReadyToReenter.store(true, std::memory_order_release);
-                inExit = false;
-                LOGI("BossLoop no-transit fallback settled area=%d", curArea);
-            }
-
-            bool ready = g_bossLoopReadyToReenter.load(std::memory_order_acquire) &&
-                         (curArea > 0) && (curArea != bossArea) && !inExit;
-            g_bossDeadPending.store(false, std::memory_order_release);
-            if (ready) {
-                g_bossLoopReadyToReenter.store(false, std::memory_order_release);
-                g_waitReturnLatch.store(false, std::memory_order_release);
-                if (bossArea > 0 && (retArea <= 0 || curArea == retArea)) {
-                    g_reentryExecuteAtMs.store(now + BOSS_LOOP_REENTRY_DELAY_MS, std::memory_order_release);
-                    g_reentryPending.store(true, std::memory_order_release);
-                    LOGI("BossLoop re-entry queued targetBoss=%d areaMgr=%d delay=%llu ms",
-                         bossArea, curArea, static_cast<unsigned long long>(BOSS_LOOP_REENTRY_DELAY_MS));
-                }
-            } else if (bossArea > 0) {
-                g_waitReturnLatch.store(true, std::memory_order_release);
-                LOGI("BossLoop latch armed waiting return from transit cur=%d candT=%d boss=%d ret=%d",
-                     curArea, candTransit, bossArea, retArea);
-            }
-            LOGI("BossLoop skip auto-warp (safe mode) ready=%d latch=%d inExit=%d areaMgr=%d entry=%d lastBossArea=%d retArea=%d",
-                 ready ? 1 : 0,
-                 g_waitReturnLatch.load(std::memory_order_acquire) ? 1 : 0,
-                 inExit ? 1 : 0, curArea,
-                 g_lastEntryAreaId.load(std::memory_order_acquire),
-                 bossArea, retArea);
-        }
-    }
-
-    if (g_bossLoopEnabled.load(std::memory_order_acquire) &&
-        g_reentryPending.load(std::memory_order_acquire)) {
-        uint64_t now = nowMonotonicMs();
-        uint64_t lastAreaChange = g_lastAreaChangeMs.load(std::memory_order_acquire);
-        bool settleOk = (lastAreaChange == 0) || ((now - lastAreaChange) >= REENTRY_SETTLE_AFTER_AREA_MS);
-        if (now >= g_reentryExecuteAtMs.load(std::memory_order_acquire) && settleOk) {
-            g_reentryPending.store(false, std::memory_order_release);
-            int32_t curArea = g_lastAreaMgrId.load(std::memory_order_acquire);
-            int32_t bossArea = g_lastBossAreaId.load(std::memory_order_acquire);
-            int32_t retArea = g_lastReturnAreaId.load(std::memory_order_acquire);
-            int32_t candTransit = g_candidateTransitAreaId.load(std::memory_order_acquire);
-            bool inExit = g_inExitTransition.load(std::memory_order_acquire);
-            int32_t targetBoss = bossArea;
-            if (targetBoss <= 0 && g_bossWarpStoreValid.load(std::memory_order_acquire)) {
-                targetBoss = g_bossWarpStoreAreaId.load(std::memory_order_acquire);
-            }
-            bool areaOk = (targetBoss > 0) && (curArea > 0) && (curArea != targetBoss) &&
-                          !inExit && (curArea != candTransit) && (retArea <= 0 || curArea == retArea);
-            if (bossArea <= 0 && targetBoss > 0) {
-                bossArea = targetBoss;
-            }
-            bool hasBossChangeArea = g_hasBossChangeAreaCoords.load(std::memory_order_acquire) &&
-                                     (g_lastBossChangeAreaId.load(std::memory_order_acquire) == bossArea);
-            uintptr_t bossSockInst = g_lastBossChangeAreaInst.load(std::memory_order_acquire);
-            int32_t warpX = hasBossChangeArea ? g_lastBossChangeAreaX.load(std::memory_order_acquire) : BOSS_LOOP_REENTRY_WARP_X;
-            int32_t warpZ = hasBossChangeArea ? g_lastBossChangeAreaZ.load(std::memory_order_acquire) : BOSS_LOOP_REENTRY_WARP_Z;
-#if BOSS_LOOP_REENTRY_ENABLED == 1
-            uint64_t lastSent = g_lastReentrySentMs.load(std::memory_order_acquire);
-            int32_t lastTarget = g_lastReentryTargetArea.load(std::memory_order_acquire);
-            bool gapOk = (lastSent == 0) || (lastTarget != bossArea) || ((now - lastSent) >= BOSS_LOOP_REENTRY_GAP_MS);
-            bool notInFlight = !g_changeAreaInFlight.load(std::memory_order_acquire);
-            int curReentryCount = g_reentryCount.load(std::memory_order_acquire);
-            bool underLimit = (BOSS_LOOP_MAX_REENTRY_ATTEMPTS <= 0) || (curReentryCount < BOSS_LOOP_MAX_REENTRY_ATTEMPTS);
-            if (!hasBossChangeArea && g_bossWarpStoreValid.load(std::memory_order_acquire) &&
-                g_bossWarpStoreAreaId.load(std::memory_order_acquire) == bossArea) {
-                warpX = g_bossWarpStoreX.load(std::memory_order_acquire);
-                warpZ = g_bossWarpStoreZ.load(std::memory_order_acquire);
-                hasBossChangeArea = true;
-            }
-            bool storeMatchesBoss = g_bossWarpStoreValid.load(std::memory_order_acquire) &&
-                                    (g_bossWarpStoreAreaId.load(std::memory_order_acquire) == bossArea);
-            if (areaOk && gapOk && notInFlight && underLimit && (hasBossChangeArea || storeMatchesBoss)) {
-                g_lastReentrySentMs.store(now, std::memory_order_release);
-                g_lastReentryTargetArea.store(bossArea, std::memory_order_release);
-                int rCount = g_reentryCount.fetch_add(1, std::memory_order_acq_rel) + 1;
-                uintptr_t swInst = g_bossWarpStoreInst.load(std::memory_order_acquire);
-                uintptr_t validWarpAddr = 0;
-                bool canSetWarp = storeMatchesBoss && orig_setWarp != nullptr &&
-                                  is_valid_ptr(reinterpret_cast<void*>(swInst), validWarpAddr);
-                if (canSetWarp) {
-                    int32_t sx = g_bossWarpStoreX.load(std::memory_order_acquire);
-                    int32_t sz = g_bossWarpStoreZ.load(std::memory_order_acquire);
-                    g_changeAreaInFlight.store(true, std::memory_order_release);
-                    g_changeAreaInFlightSinceMs.store(now, std::memory_order_release);
-                    g_pendingReentryAreaId.store(bossArea, std::memory_order_release);
-                    g_warpJustExecuted.store(true, std::memory_order_release);
-                    orig_setWarp(reinterpret_cast<void*>(validWarpAddr), bossArea, sx, sz);
-                    LOGI("BossLoop RE-ENTRY #%d setWarp areaID=%d (%d,%d) inst=0x%llx from=%d",
-                         rCount, bossArea, sx, sz, static_cast<unsigned long long>(validWarpAddr), curArea);
-                } else {
-                    LOGI("BossLoop RE-ENTRY skipped: setWarp unavailable or BossWarpStore invalid (store=%d inst=0x%llx)",
-                         storeMatchesBoss ? 1 : 0, static_cast<unsigned long long>(swInst));
-                }
-            } else {
-                LOGI("BossLoop RE-ENTRY aborted areaOk=%d gapOk=%d inflight=%d underLimit=%d(%d/%d) hasBossCA=%d inst=0x%llx cur=%d boss=%d ret=%d",
-                     areaOk ? 1 : 0, gapOk ? 1 : 0, notInFlight ? 0 : 1,
-                     underLimit ? 1 : 0, curReentryCount, BOSS_LOOP_MAX_REENTRY_ATTEMPTS,
-                     hasBossChangeArea ? 1 : 0,
-                     static_cast<unsigned long long>(bossSockInst), curArea, bossArea, retArea);
-            }
-#else
-            LOGI("BossLoop RE-ENTRY dry-run (SAFE) areaOk=%d hasBossCA=%d inst=0x%llx ca=(%d,%d) cur=%d boss=%d ret=%d",
-                 areaOk ? 1 : 0, hasBossChangeArea ? 1 : 0,
-                 static_cast<unsigned long long>(bossSockInst), warpX, warpZ,
-                 curArea, bossArea, retArea);
-#endif
-        }
-    }
 }
 
 void* gameSyncThread(void*);
@@ -1479,7 +1496,7 @@ void ensureInit() {
 }
 
 EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
-    if (orig_eglSwapBuffers == nullptr) {
+    if (!is_valid_fn_ptr(reinterpret_cast<const void*>(orig_eglSwapBuffers))) {
         return EGL_FALSE;
     }
 
@@ -1621,11 +1638,8 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
 
 void* gameSyncThread(void*) {
     while (!g_syncThreadStop.load(std::memory_order_acquire)) {
-        usleep(100000); // 100ms tick outside UnityGfxDeviceW swap path
+        usleep(100000); // 100ms tick: atomic menu state only (no IL2CPP calls)
         if (!g_inited || !g_gameHooksReady.load(std::memory_order_acquire)) {
-            continue;
-        }
-        if (g_inRenderFrame.load(std::memory_order_acquire)) {
             continue;
         }
         syncMenuStateToGame();
