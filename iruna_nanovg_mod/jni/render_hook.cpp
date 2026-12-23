@@ -43,8 +43,8 @@
 namespace {
 constexpr const char* kTargetLibName = "libil2cpp.so";
 
-constexpr uintptr_t PLAYER_IS_FLY_OFFSET = 0xB4;
-constexpr uintptr_t PLAYER_GM_SPEED_OFFSET = 0x258;
+constexpr uintptr_t PLAYER_IS_FLY_OFFSET = 0xC0;
+constexpr uintptr_t PLAYER_GM_SPEED_OFFSET = 0x268;
 
 constexpr int32_t TARGET_WARP8_AREA_ID = 80000;
 constexpr int32_t TARGET_WARP8_X       = 5000;
