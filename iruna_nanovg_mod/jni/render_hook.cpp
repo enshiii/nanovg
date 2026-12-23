@@ -298,6 +298,9 @@ std::atomic<int32_t> g_selectedMobSpecies{-1};
 std::atomic<int32_t> g_lastMobScanAreaId{-1};
 std::atomic<bool> g_mobScannerEnabled{true};
 std::atomic<uintptr_t> g_lastMonsterMgrInst{0};
+std::atomic<bool> g_playerInstanceReady{false};
+std::atomic<bool> g_pendingMobProbeLog{false};
+std::atomic<int> g_pendingMobProbeSeq{0};
 pthread_mutex_t g_mobScanMutex = PTHREAD_MUTEX_INITIALIZER;
 void (*orig_Player_Move)(void* instance) = nullptr;
 void (*orig_setWarp)(void* instance, int areaID, int warpX, int warpZ) = nullptr;
@@ -392,7 +395,7 @@ bool is_valid_ptr(void* instance, uintptr_t& outAddr) {
 #if defined(__aarch64__)
     if (instance == nullptr) return false;
     uintptr_t addr = reinterpret_cast<uintptr_t>(instance);
-    if (addr < 0x10000ULL || addr >= 0x0000800000000000ULL || (addr & 0x7ULL) != 0) {
+    if (addr < 0x10000ULL || (addr & 0xFFFF000000000000ULL) != 0 || (addr & 0x7ULL) != 0) {
         return false;
     }
     outAddr = addr;
@@ -441,6 +444,7 @@ void* resolve_player_instance() {
 void sync_player_fields(void* instance) {
     uintptr_t addr = 0;
     if (!is_valid_ptr(instance, addr)) return;
+    g_playerInstanceReady.store(true, std::memory_order_release);
     uintptr_t prevPlayer = g_lastPlayerInstance.exchange(addr, std::memory_order_acq_rel);
 
     bool wasWarp = g_warpJustExecuted.exchange(false, std::memory_order_acq_rel);
@@ -472,6 +476,7 @@ void* hook_Player_get_Instance() {
         uintptr_t addr = 0;
         if (is_valid_ptr(player, addr)) {
             g_lastPlayerInstance.store(addr, std::memory_order_release);
+            g_playerInstanceReady.store(true, std::memory_order_release);
         }
         return player;
     }
@@ -626,12 +631,21 @@ static void reset_detected_mobs(int32_t newAreaId) {
 }
 
 static bool compute_two_step_front_pos(float& outX, float& outY, float& outZ, float& outYawDeg, float stepUnits) {
-    void* player = resolve_player_instance();
-    uintptr_t addr = 0;
-    if (!is_valid_ptr(player, addr)) return false;
+    if (!g_playerInstanceReady.load(std::memory_order_acquire)) return false;
+    uintptr_t addr = g_lastPlayerInstance.load(std::memory_order_acquire);
+    void* rawPlayer = reinterpret_cast<void*>(addr);
+    uintptr_t validAddr = 0;
+    if (!is_valid_ptr(rawPlayer, validAddr)) return false;
 
-    const float* nextPos = reinterpret_cast<const float*>(addr + PLAYER_NEXT_POS_OFFSET);
-    const float* rot     = reinterpret_cast<const float*>(addr + OBJ3D_ROTATION_OFFSET);
+    float nextPos[3] = {0.0f, 0.0f, 0.0f};
+    float rot[3]     = {0.0f, 0.0f, 0.0f};
+    std::memcpy(nextPos, reinterpret_cast<const void*>(validAddr + PLAYER_NEXT_POS_OFFSET), sizeof(nextPos));
+    std::memcpy(rot,     reinterpret_cast<const void*>(validAddr + OBJ3D_ROTATION_OFFSET), sizeof(rot));
+
+    if (!std::isfinite(nextPos[0]) || !std::isfinite(nextPos[1]) || !std::isfinite(nextPos[2]) || !std::isfinite(rot[1])) {
+        return false;
+    }
+
     float px = nextPos[0];
     float py = nextPos[1];
     float pz = nextPos[2];
@@ -687,11 +701,9 @@ static void record_detected_mob(int32_t uuid, int32_t species, int32_t intx, int
     pthread_mutex_unlock(&g_mobScanMutex);
 
     if (isNew) {
-        float tx = 0.0f, ty = 0.0f, tz = 0.0f, yaw = 0.0f;
-        bool hasPos = compute_two_step_front_pos(tx, ty, tz, yaw, kTwoStepDistanceUnits);
-        LOGI("MOB_SCAN NEW area=%d species=%d uuid=%d mobXZ=(%d,%d) mono=%d total=%d twoStepOk=%d twoStep=(%.2f,%.2f,%.2f) yaw=%.1f",
-             curArea, species, uuid, intx, intz, monopoly, totalCount,
-             hasPos ? 1 : 0, tx, ty, tz, yaw);
+        bool playerReady = g_playerInstanceReady.load(std::memory_order_acquire);
+        LOGI("MOB_SCAN NEW area=%d species=%d uuid=%d mobXZ=(%d,%d) mono=%d total=%d playerReady=%d (2step deferred)",
+             curArea, species, uuid, intx, intz, monopoly, totalCount, playerReady ? 1 : 0);
     }
 }
 
@@ -1376,49 +1388,70 @@ void syncMenuStateToGame() {
     }
     g_mobScannerEnabled.store(snap.mobScannerEnabled, std::memory_order_release);
     {
+        int localSpecies[8] = {0};
+        int cnt = 0;
+        int copyN = 0;
         pthread_mutex_lock(&g_mobScanMutex);
-        int cnt = g_detectedMobCount.load(std::memory_order_acquire);
-        int copyN = cnt < 8 ? cnt : 8;
-        int32_t pickedSpecies = -1;
+        cnt = g_detectedMobCount.load(std::memory_order_acquire);
+        copyN = cnt < 8 ? cnt : 8;
+        for (int i = 0; i < copyN; ++i) {
+            localSpecies[i] = g_detectedMobs[i].species;
+        }
+        pthread_mutex_unlock(&g_mobScanMutex);
+
+        int idx = snap.selectedMobIdx;
+        if (idx < 0 || idx >= copyN) idx = 0;
+        int32_t pickedSpecies = (copyN > 0) ? localSpecies[idx] : -1;
+        g_selectedMobSpecies.store(pickedSpecies, std::memory_order_release);
+
+        bool playerReady = g_playerInstanceReady.load(std::memory_order_acquire);
+        float tx = 0.0f, ty = 0.0f, tz = 0.0f, yaw = 0.0f;
+        bool okPos = false;
+        static int lastLoggedProbeSeq = -1;
+        static bool pendingProbeAfterPlayer = false;
+        static int pendingProbeSeq = 0;
+        static int32_t pendingProbeSpecies = -1;
+
+        if (snap.mobProbeEnabled && snap.mobProbeSeq != lastLoggedProbeSeq) {
+            pendingProbeAfterPlayer = true;
+            pendingProbeSeq = snap.mobProbeSeq;
+            pendingProbeSpecies = pickedSpecies;
+        }
+
+        bool shouldLogProbe = false;
+        if (playerReady) {
+            okPos = compute_two_step_front_pos(tx, ty, tz, yaw, kTwoStepDistanceUnits);
+            if (pendingProbeAfterPlayer) {
+                lastLoggedProbeSeq = pendingProbeSeq;
+                pendingProbeAfterPlayer = false;
+                shouldLogProbe = true;
+            }
+        }
+
         {
             MenuLock lock;
             g_menu.detectedMobCount = cnt;
             for (int i = 0; i < 8; ++i) {
-                g_menu.detectedMobSpecies[i] = (i < copyN) ? g_detectedMobs[i].species : 0;
+                g_menu.detectedMobSpecies[i] = (i < copyN) ? localSpecies[i] : 0;
             }
-            if (copyN > 0) {
-                int idx = g_menu.selectedMobIdx;
-                if (idx < 0 || idx >= copyN) idx = 0;
-                g_menu.selectedMobIdx = idx;
-                pickedSpecies = g_detectedMobs[idx].species;
-                g_menu.selectedMobSpecies = pickedSpecies;
-            } else {
-                g_menu.selectedMobIdx = 0;
-                g_menu.selectedMobSpecies = -1;
-            }
-        }
-        pthread_mutex_unlock(&g_mobScanMutex);
-        g_selectedMobSpecies.store(pickedSpecies, std::memory_order_release);
-
-        float tx = 0.0f, ty = 0.0f, tz = 0.0f, yaw = 0.0f;
-        bool okPos = compute_two_step_front_pos(tx, ty, tz, yaw, kTwoStepDistanceUnits);
-        static int lastLoggedProbeSeq = -1;
-        {
-            MenuLock lock;
+            g_menu.selectedMobIdx = (copyN > 0) ? idx : 0;
+            g_menu.selectedMobSpecies = pickedSpecies;
             g_menu.mobTwoStepValid = okPos;
             g_menu.mobTwoStepX = tx;
             g_menu.mobTwoStepY = ty;
             g_menu.mobTwoStepZ = tz;
             g_menu.mobTwoStepYaw = yaw;
-            if (snap.mobProbeEnabled && snap.mobProbeSeq != lastLoggedProbeSeq) {
-                lastLoggedProbeSeq = snap.mobProbeSeq;
-                LOGI("MOB_PROBE_2STEP seq=%d area=%d species=%d ok=%d pos=(%.2f,%.2f,%.2f) yaw=%.1f (SAFE LOG ONLY)",
-                     snap.mobProbeSeq,
+            if (!playerReady) {
+                std::snprintf(g_menu.mobProbeStatus, sizeof(g_menu.mobProbeStatus),
+                              "Pending Player...");
+            } else if (shouldLogProbe) {
+                LOGI("MOB_PROBE_2STEP seq=%d area=%d species=%d ok=%d pos=(%.2f,%.2f,%.2f) yaw=%.1f (AFTER PLAYER)",
+                     lastLoggedProbeSeq,
                      g_lastAreaMgrId.load(std::memory_order_acquire),
-                     static_cast<int>(pickedSpecies),
+                     static_cast<int>(pendingProbeSpecies),
                      okPos ? 1 : 0, tx, ty, tz, yaw);
                 std::snprintf(g_menu.mobProbeStatus, sizeof(g_menu.mobProbeStatus),
-                              "Logged #%d (ID=%d)", snap.mobProbeSeq, static_cast<int>(pickedSpecies));
+                              "Logged #%d (ID=%d)", lastLoggedProbeSeq, static_cast<int>(pendingProbeSpecies));
             }
         }
     }
