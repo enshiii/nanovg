@@ -168,6 +168,8 @@ MenuState g_menu;
 pthread_mutex_t g_menuMutex = PTHREAD_MUTEX_INITIALIZER;
 std::atomic<bool> g_loggedIn{false};
 std::atomic<bool> g_monsterPullEnabled{false};
+std::atomic<bool> g_skillHookPassthrough{true};
+
 
 
 std::atomic<int> g_lastSeenWarpId{-1};
@@ -2609,6 +2611,7 @@ static AuditSlot g_slots[] = {
     {"TxSkillUse",            0x221A1E4},
     {"PlayerSkillUse",        0x22DF714},
     {"CheckSkillUseableMsg",  0x234211C},
+    {"SkillUseWithData",      0x221A628},
 };
 
 template <size_t Idx>
@@ -2626,6 +2629,14 @@ static void audit_entry(void* a0, void* a1, void* a2, void* a3) {
             if ((addr & 0x3) == 0 && addr > 0x10000) {
                 a3_val = static_cast<uintptr_t>(*reinterpret_cast<int32_t*>(a3));
                 has_a3_val = 1;
+            }
+        }
+        if (Idx == 1 && a2 != nullptr) {
+            uintptr_t paddr = reinterpret_cast<uintptr_t>(a2);
+            if (paddr > 0x10000) {
+                int8_t res = *reinterpret_cast<const int8_t*>(paddr + 0x10);
+                __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
+                    "[RecvSkillUse pkt+0x10 result=%d]", static_cast<int>(res));
             }
         }
         if (has_a3_val) {
