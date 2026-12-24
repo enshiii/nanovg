@@ -47,7 +47,7 @@
 
 // 0 = audit only (default aman), 1 = shadow-compare (catat diff saja), 2 = uji override 1x per panggilan (tanpa repeat)
 #ifndef SKILL_UUID_EXPERIMENT_MODE
-#define SKILL_UUID_EXPERIMENT_MODE 1
+#define SKILL_UUID_EXPERIMENT_MODE 2
 #endif
 
 namespace {
