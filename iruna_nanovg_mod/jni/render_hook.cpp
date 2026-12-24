@@ -2615,7 +2615,6 @@ static AuditSlot g_slots[] = {
     {"ClientSocketSetError", kRvaAudit_ClientSocketSetError},
     {"CheckSkillCondition", kRvaAudit_CheckSkillCondition},
     {"ShowSkillFailedLog", kRvaAudit_ShowSkillFailedLog},
-    {"CalcSkillRange", kRvaAudit_CalcSkillRange},
     {"BattleLogAddDealDmg", kRvaAudit_BattleLogAddDealDmg},
     {"ExecuteSkillInRange",   0x233F648},
     {"TxSkillUse",            0x221A1E4},
@@ -2665,6 +2664,38 @@ static void audit_entry(void* a0, void* a1, void* a2, void* a3) {
     }
 }
 
+
+namespace {
+using CalcSkillRangeFn = int (*)(void* instance, void* skl, int targetSize);
+static CalcSkillRangeFn orig_CalcSkillRange = nullptr;
+static std::atomic<uint64_t> g_calcRangeCalls{0};
+static std::atomic<int64_t> g_calcRangeLastLogMs{0};
+
+static int hook_CalcSkillRange(void* instance, void* skl, int targetSize) {
+    int baseRange = orig_CalcSkillRange ? orig_CalcSkillRange(instance, skl, targetSize) : 0;
+    bool pullOn = g_monsterPullEnabled.load(std::memory_order_acquire);
+    int outRange = baseRange;
+    if (pullOn && baseRange > 0) {
+        int scaled = baseRange * 4;
+        int bonus = baseRange + 24;
+        outRange = (scaled > bonus) ? scaled : bonus;
+        if (outRange > 128) outRange = 128;
+    }
+
+    uint64_t n = g_calcRangeCalls.fetch_add(1, std::memory_order_relaxed) + 1;
+    int64_t t = now_ms();
+    int64_t prev = g_calcRangeLastLogMs.load(std::memory_order_relaxed);
+    if (n <= 5 || (t - prev) >= 500) {
+        g_calcRangeLastLogMs.store(t, std::memory_order_relaxed);
+        __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
+            "[CalcSkillRange #%llu] a0=%p a1=%p a2=0x%x pull=%d base=%d out=%d",
+            static_cast<unsigned long long>(n), instance, skl,
+            static_cast<unsigned int>(targetSize), pullOn ? 1 : 0, baseRange, outRange);
+    }
+    return outRange;
+}
+} // namespace
+
 template <size_t... Is>
 static void install_impl(uintptr_t base, std::index_sequence<Is...>) {
     (void)std::initializer_list<int>{([&]() {
@@ -2680,6 +2711,14 @@ static void install_impl(uintptr_t base, std::index_sequence<Is...>) {
 
 static void install(uintptr_t base) {
     install_impl(base, std::make_index_sequence<sizeof(g_slots)/sizeof(g_slots[0])>{});
+    uintptr_t calcVa = base + kRvaAudit_CalcSkillRange;
+    int retCalc = DobbyHook(reinterpret_cast<void*>(calcVa),
+                            reinterpret_cast<void*>(hook_CalcSkillRange),
+                            reinterpret_cast<void**>(reinterpret_cast<void*>(&orig_CalcSkillRange)));
+    __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
+        "DobbyHook CalcSkillRange va=0x%llx ret=%d orig=%p",
+        static_cast<unsigned long long>(calcVa), retCalc, orig_CalcSkillRange);
+
 }
 } // namespace rva_audit
 
