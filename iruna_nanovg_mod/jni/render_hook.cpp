@@ -1149,6 +1149,9 @@ void hook_MonsterToAttack(void* instance, int monsterID, int skillID) {
 }
 
 void (*orig_Player_skillUse)(void* instance, int32_t targetUUID, int32_t targetKind, int32_t skillID, int32_t skillLv) = nullptr;
+static void record_uuid_candidate(int32_t uuid, int32_t species = -1);
+static void mark_uuid_candidate_pulled(int32_t uuid, uint64_t nowMs);
+
 void (*orig_UseNativeSkillPrep)(void* instance, int32_t targetUUID, int32_t targetKind, int32_t skillID, int32_t skillLv) = nullptr;
 void (*orig_setTargetUuid)(void* instance, int32_t uuid) = nullptr;
 
@@ -1188,11 +1191,10 @@ void hook_SkillUse(void* instance, int16_t skillID, int8_t skillLv, int32_t targ
     uint64_t now = nowMonotonicMs();
     uint64_t seq = auditSeq.fetch_add(1, std::memory_order_relaxed) + 1;
     uint64_t prevAudit = lastAuditLogMs.load(std::memory_order_relaxed);
+    int32_t selectedSp = g_selectedMobSpecies.load(std::memory_order_acquire);
     if (targetKind == 1 && targetUUID != 0) record_uuid_candidate(targetUUID, selectedSp);
     int32_t prevTargetUuid = g_lastSkillTargetUuid.exchange(targetUUID, std::memory_order_acq_rel);
     int8_t prevTargetKind = g_lastSkillTargetKind.exchange(targetKind, std::memory_order_acq_rel);
-
-    int32_t selectedSp = g_selectedMobSpecies.load(std::memory_order_acquire);
     int32_t scannedUuid = 0;
     int32_t scannedX = 0;
     int32_t scannedZ = 0;
