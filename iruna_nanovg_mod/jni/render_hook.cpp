@@ -1909,8 +1909,10 @@ static void maybe_pull_monster_next_pos_readonly_gated(int32_t selectedSpecies, 
     if (!g_monsterPullEnabled.load(std::memory_order_acquire)) return;
     if (candCount == 0) return;
 
+    static uint64_t lastSinglePullMs = 0;
+    if (lastSinglePullMs != 0 && (now - lastSinglePullMs) < 350ULL) return;
     int pulledThisTick = 0;
-    for (int c = 0; c < candCount; ++c) {
+    for (int c = 0; c < candCount && pulledThisTick < 1; ++c) {
         int32_t candUuid = candidates[c];
         void* monsterObj = orig_MonsterMgr_findMonsterByUuid(reinterpret_cast<void*>(validMgr), candUuid);
         uintptr_t mAddr = 0;
@@ -1951,6 +1953,7 @@ static void maybe_pull_monster_next_pos_readonly_gated(int32_t selectedSpecies, 
     }
 
     if (pulledThisTick > 0) {
+        lastSinglePullMs = now;
         g_lastMonsterPullMs.store(now, std::memory_order_release);
     }
 #else
@@ -2675,12 +2678,8 @@ static int hook_CalcSkillRange(void* instance, void* skl, int targetSize) {
     int baseRange = orig_CalcSkillRange ? orig_CalcSkillRange(instance, skl, targetSize) : 0;
     bool pullOn = g_monsterPullEnabled.load(std::memory_order_acquire);
     int outRange = baseRange;
-    if (pullOn && baseRange > 0) {
-        int scaled = baseRange * 4;
-        int bonus = baseRange + 24;
-        outRange = (scaled > bonus) ? scaled : bonus;
-        if (outRange > 128) outRange = 128;
-    }
+    // Restored to pure passthrough (range boost did not fix skill failure)
+    (void)pullOn;
 
     uint64_t n = g_calcRangeCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     int64_t t = now_ms();
