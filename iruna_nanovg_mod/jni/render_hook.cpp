@@ -2592,7 +2592,6 @@ static AuditSlot g_slots[] = {
     {"ShowSkillFailedLog", kRvaAudit_ShowSkillFailedLog},
     {"CalcSkillRange", kRvaAudit_CalcSkillRange},
     {"BattleLogAddDealDmg", kRvaAudit_BattleLogAddDealDmg},
-    {"ResolveMonsterTarget",  0x233FCE0},
     {"ExecuteSkillInRange",   0x233F648},
 };
 
@@ -2862,6 +2861,7 @@ void* gameHookThread(void*) {
 int retOnlyPktImp = DobbyHook(reinterpret_cast<void*>(base + kRvaClientOnlyPacketImport),
                                       reinterpret_cast<void*>(hook_ClientOnlyChangeAreaPacketImport),
                                       reinterpret_cast<void**>(&orig_ClientOnlyChangeAreaPacketImport));
+    __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT", "skipping ResolveMonsterTarget (0x233FCE0) hook for crash isolation");
     rva_audit::install(base);
         LOGI("DobbyHook [WARP_AUDIT] ClientOnlyChangeAreaPacket.Import ret=%d", retOnlyPktImp);
 #else
