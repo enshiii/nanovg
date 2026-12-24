@@ -1830,13 +1830,28 @@ static void maybe_pull_monster_next_pos_readonly_gated(int32_t selectedSpecies, 
     int candCount = 0;
     if (scannedUuid != 0) candidates[candCount++] = scannedUuid;
 
+    // Include UUIDs from g_detectedMobs matching selectedSpecies (existing map mobs)
+    pthread_mutex_lock(&g_mobScanMutex);
+    int detN = g_detectedMobCount.load(std::memory_order_acquire);
+    for (int i = 0; i < detN && candCount < (kUuidCandidateCap + 2); ++i) {
+        if (g_detectedMobs[i].species == selectedSpecies && g_detectedMobs[i].lastUuid != 0) {
+            int32_t u = g_detectedMobs[i].lastUuid;
+            bool dup = false;
+            for (int k = 0; k < candCount; ++k) {
+                if (candidates[k] == u) { dup = true; break; }
+            }
+            if (!dup) candidates[candCount++] = u;
+        }
+    }
+    pthread_mutex_unlock(&g_mobScanMutex);
+
     pthread_mutex_lock(&g_uuidPoolMutex);
     int startIdx = g_uuidPoolWriteIdx.load(std::memory_order_acquire) % kUuidCandidateCap;
     for (int offset = 0; offset < kUuidCandidateCap; ++offset) {
         int i = (startIdx + offset) % kUuidCandidateCap;
         int32_t u = g_uuidPool[i].uuid;
         if (u == 0) continue;
-        if (g_uuidPool[i].lastPulledMs > 0 && (now - g_uuidPool[i].lastPulledMs) < 3500ULL) continue;
+        if (g_uuidPool[i].lastPulledMs > 0 && (now - g_uuidPool[i].lastPulledMs) < 1200ULL) continue;
         bool dup = false;
         for (int k = 0; k < candCount; ++k) {
             if (candidates[k] == u) { dup = true; break; }
@@ -1861,6 +1876,10 @@ static void maybe_pull_monster_next_pos_readonly_gated(int32_t selectedSpecies, 
         float beforePos[3] = {0.0f, 0.0f, 0.0f};
         std::memcpy(beforePos, reinterpret_cast<const void*>(mAddr + MONSTER_NEXT_POS_OFFSET), sizeof(beforePos));
         if (!std::isfinite(beforePos[0]) || !std::isfinite(beforePos[1]) || !std::isfinite(beforePos[2])) continue;
+
+        float dx = tx - beforePos[0];
+        float dz = tz - beforePos[2];
+        if ((dx * dx + dz * dz) < (0.25f * 0.25f)) continue;
 
         float targetPos[3] = {tx, ty, tz};
         std::memcpy(reinterpret_cast<void*>(mAddr + MONSTER_NEXT_POS_OFFSET), targetPos, sizeof(targetPos));
@@ -1966,7 +1985,11 @@ void syncMenuStateToGame() {
         int idx = snap.selectedMobIdx;
         if (idx < 0 || idx >= copyN) idx = 0;
         int32_t pickedSpecies = (copyN > 0) ? localSpecies[idx] : -1;
-        g_selectedMobSpecies.store(pickedSpecies, std::memory_order_release);
+        int32_t prevPickedSp = g_selectedMobSpecies.exchange(pickedSpecies, std::memory_order_acq_rel);
+        if (prevPickedSp != pickedSpecies && pickedSpecies > 0) {
+            g_monsterPullWriteCount.store(0, std::memory_order_release);
+            g_lastMonsterPullMs.store(0, std::memory_order_release);
+        }
 
         int32_t mobX = 0, mobZ = 0, mobUuid = 0;
         bool hasMobCoords = false;
