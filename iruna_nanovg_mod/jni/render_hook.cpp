@@ -1894,6 +1894,7 @@ static void maybe_pull_monster_next_pos_readonly_gated(int32_t selectedSpecies, 
     }
     pthread_mutex_unlock(&g_uuidPoolMutex);
 
+    if (!g_monsterPullEnabled.load(std::memory_order_acquire)) return;
     if (candCount == 0) return;
 
     int pulledThisTick = 0;
@@ -1957,6 +1958,7 @@ void syncMenuStateToGame() {
         snap = g_menu;
     }
     g_loggedIn.store(snap.loggedIn, std::memory_order_release);
+    g_monsterPullEnabled.store(snap.monsterPullEnabled, std::memory_order_release);
 
     if (!snap.loggedIn) {
         g_playerIsFly.store(false, std::memory_order_release);
