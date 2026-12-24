@@ -311,84 +311,9 @@ eglSwapBuffers_fn orig_eglSwapBuffers = nullptr;
 void* (*orig_Player_get_Instance)() = nullptr;
 void* (*orig_MonsterMgr_getInstance)() = nullptr;
 void (*orig_MonsterMgr_updateMonsterData)(void* instance, int32_t uuid, int32_t species, int32_t intx, int32_t intz, int32_t monopoly) = nullptr;
+using MonsterMgr_findByUuid_fn = void* (*)(void* instance, int32_t uuid);
+extern MonsterMgr_findByUuid_fn orig_MonsterMgr_findMonsterByUuid;
 
-
-using Il2CppStrFn = void* (*)(void* instance);
-using Il2CppIntFn = int32_t (*)(void* instance);
-using MonsterMgr_updatePos_fn = void (*)(void* instance, void* monster, float x, float y, float z);
-
-Il2CppStrFn orig_Monster_getKeyName = nullptr;
-Il2CppIntFn orig_Monster_getLv = nullptr;
-Il2CppIntFn orig_Monster_getSpecies = nullptr;
-Il2CppIntFn orig_Monster_getUUID = nullptr;
-Il2CppIntFn orig_Monster_getHP = nullptr;
-MonsterMgr_updatePos_fn orig_MonsterMgr_updateMonsterPos = nullptr;
-
-static bool read_il2cpp_string_to_utf8(void* strObj, char* outBuf, size_t outSize) {
-#if defined(__aarch64__)
-    if (!outBuf || outSize == 0) return false;
-    outBuf[0] = '\0';
-    uintptr_t addr = 0;
-    if (!is_valid_ptr(strObj, addr)) return false;
-    int32_t len = *reinterpret_cast<const int32_t*>(addr + 0x10);
-    if (len <= 0 || len > 128) return false;
-    const uint16_t* chars = reinterpret_cast<const uint16_t*>(addr + 0x14);
-    size_t w = 0;
-    for (int32_t i = 0; i < len && w + 4 < outSize; ++i) {
-        uint16_t c = chars[i];
-        if (c == 0) break;
-        if (c < 0x80) {
-            outBuf[w++] = static_cast<char>(c);
-        } else if (c < 0x800) {
-            outBuf[w++] = static_cast<char>(0xC0 | (c >> 6));
-            outBuf[w++] = static_cast<char>(0x80 | (c & 0x3F));
-        } else {
-            outBuf[w++] = static_cast<char>(0xE0 | (c >> 12));
-            outBuf[w++] = static_cast<char>(0x80 | ((c >> 6) & 0x3F));
-            outBuf[w++] = static_cast<char>(0x80 | (c & 0x3F));
-        }
-    }
-    outBuf[w] = '\0';
-    return w > 0;
-#else
-    (void)strObj; (void)outBuf; (void)outSize;
-    return false;
-#endif
-}
-
-static void build_monster_label(void* monsterObj, int32_t fallbackSpecies, int32_t fallbackLv,
-                                char* outLabel, size_t outSize) {
-    if (!outLabel || outSize == 0) return;
-    outLabel[0] = '\0';
-    char nameBuf[40]{};
-    int32_t lv = fallbackLv;
-
-#if defined(__aarch64__)
-    uintptr_t mAddr = 0;
-    if (is_valid_ptr(monsterObj, mAddr)) {
-        if (orig_Monster_getLv != nullptr) {
-            int32_t v = orig_Monster_getLv(monsterObj);
-            if (v > 0 && v <= 999) lv = v;
-        }
-        if (orig_Monster_getKeyName != nullptr) {
-            void* strObj = orig_Monster_getKeyName(monsterObj);
-            read_il2cpp_string_to_utf8(strObj, nameBuf, sizeof(nameBuf));
-        }
-    }
-#else
-    (void)monsterObj;
-#endif
-
-    if (nameBuf[0] != '\0' && lv > 0) {
-        std::snprintf(outLabel, outSize, "%s Lv.%d", nameBuf, lv);
-    } else if (nameBuf[0] != '\0') {
-        std::snprintf(outLabel, outSize, "%s", nameBuf);
-    } else if (fallbackSpecies > 0 && lv > 0) {
-        std::snprintf(outLabel, outSize, "ID:%d Lv.%d", fallbackSpecies, lv);
-    } else if (fallbackSpecies > 0) {
-        std::snprintf(outLabel, outSize, "ID:%d", fallbackSpecies);
-    }
-}
 
 struct DetectedMobEntry {
     int32_t species;
@@ -563,6 +488,84 @@ static inline void mark_player_instance_ready(uintptr_t addr) {
              static_cast<unsigned long long>(t), static_cast<unsigned long long>(addr));
     }
 }
+
+using Il2CppStrFn = void* (*)(void* instance);
+using Il2CppIntFn = int32_t (*)(void* instance);
+using MonsterMgr_updatePos_fn = void (*)(void* instance, void* monster, float x, float y, float z);
+
+Il2CppStrFn orig_Monster_getKeyName = nullptr;
+Il2CppIntFn orig_Monster_getLv = nullptr;
+Il2CppIntFn orig_Monster_getSpecies = nullptr;
+Il2CppIntFn orig_Monster_getUUID = nullptr;
+Il2CppIntFn orig_Monster_getHP = nullptr;
+MonsterMgr_updatePos_fn orig_MonsterMgr_updateMonsterPos = nullptr;
+
+static bool read_il2cpp_string_to_utf8(void* strObj, char* outBuf, size_t outSize) {
+#if defined(__aarch64__)
+    if (!outBuf || outSize == 0) return false;
+    outBuf[0] = '\0';
+    uintptr_t addr = 0;
+    if (!is_valid_ptr(strObj, addr)) return false;
+    int32_t len = *reinterpret_cast<const int32_t*>(addr + 0x10);
+    if (len <= 0 || len > 128) return false;
+    const uint16_t* chars = reinterpret_cast<const uint16_t*>(addr + 0x14);
+    size_t w = 0;
+    for (int32_t i = 0; i < len && w + 4 < outSize; ++i) {
+        uint16_t c = chars[i];
+        if (c == 0) break;
+        if (c < 0x80) {
+            outBuf[w++] = static_cast<char>(c);
+        } else if (c < 0x800) {
+            outBuf[w++] = static_cast<char>(0xC0 | (c >> 6));
+            outBuf[w++] = static_cast<char>(0x80 | (c & 0x3F));
+        } else {
+            outBuf[w++] = static_cast<char>(0xE0 | (c >> 12));
+            outBuf[w++] = static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            outBuf[w++] = static_cast<char>(0x80 | (c & 0x3F));
+        }
+    }
+    outBuf[w] = '\0';
+    return w > 0;
+#else
+    (void)strObj; (void)outBuf; (void)outSize;
+    return false;
+#endif
+}
+
+static void build_monster_label(void* monsterObj, int32_t fallbackSpecies, int32_t fallbackLv,
+                                char* outLabel, size_t outSize) {
+    if (!outLabel || outSize == 0) return;
+    outLabel[0] = '\0';
+    char nameBuf[40]{};
+    int32_t lv = fallbackLv;
+
+#if defined(__aarch64__)
+    uintptr_t mAddr = 0;
+    if (is_valid_ptr(monsterObj, mAddr)) {
+        if (orig_Monster_getLv != nullptr) {
+            int32_t v = orig_Monster_getLv(monsterObj);
+            if (v > 0 && v <= 999) lv = v;
+        }
+        if (orig_Monster_getKeyName != nullptr) {
+            void* strObj = orig_Monster_getKeyName(monsterObj);
+            read_il2cpp_string_to_utf8(strObj, nameBuf, sizeof(nameBuf));
+        }
+    }
+#else
+    (void)monsterObj;
+#endif
+
+    if (nameBuf[0] != '\0' && lv > 0) {
+        std::snprintf(outLabel, outSize, "%s Lv.%d", nameBuf, lv);
+    } else if (nameBuf[0] != '\0') {
+        std::snprintf(outLabel, outSize, "%s", nameBuf);
+    } else if (fallbackSpecies > 0 && lv > 0) {
+        std::snprintf(outLabel, outSize, "ID:%d Lv.%d", fallbackSpecies, lv);
+    } else if (fallbackSpecies > 0) {
+        std::snprintf(outLabel, outSize, "ID:%d", fallbackSpecies);
+    }
+}
+
 
 void sync_player_fields(void* instance) {
     uintptr_t addr = 0;
@@ -1667,7 +1670,6 @@ void syncWarpRequestFromMenu() {
 void enqueue_client_socket_change_area(int32_t areaID, int32_t warpX, int32_t warpZ);
 void flushQueuedChangeAreaOnMainThread();
 
-using MonsterMgr_findByUuid_fn = void* (*)(void* instance, int32_t uuid);
 MonsterMgr_findByUuid_fn orig_MonsterMgr_findMonsterByUuid = nullptr;
 
 static void audit_monster_object_readonly(int32_t selectedSpecies, int32_t scannedUuid) {
