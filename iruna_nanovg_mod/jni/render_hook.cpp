@@ -1302,6 +1302,11 @@ void hook_Player_skillUse(void* instance, int32_t targetUUID, int32_t targetKind
 }
 
 void hook_UseNativeSkillPrep(void* instance, int32_t targetUUID, int32_t targetKind, int32_t skillID, int32_t skillLv) {
+    if (g_skillHookPassthrough.load(std::memory_order_acquire)) {
+        if (orig_UseNativeSkillPrep) orig_UseNativeSkillPrep(instance, targetUUID, targetKind, skillID, skillLv);
+        return;
+    }
+
     if (targetKind == 1 && targetUUID != 0) {
         record_uuid_candidate(targetUUID, g_selectedMobSpecies.load(std::memory_order_acquire));
         g_activeSkillTargetUuid.store(targetUUID, std::memory_order_release);
@@ -1319,6 +1324,11 @@ void hook_setTargetUuid(void* instance, int32_t uuid) {
 }
 
 void hook_SkillUse(void* instance, int16_t skillID, int8_t skillLv, int32_t targetUUID, int8_t targetKind) {
+    if (g_skillHookPassthrough.load(std::memory_order_acquire)) {
+        if (orig_SkillUse) orig_SkillUse(instance, skillID, skillLv, targetUUID, targetKind);
+        return;
+    }
+
     static thread_local bool inCall = false;
     static std::atomic<uint64_t> auditSeq{0};
     static std::atomic<uint64_t> lastAuditLogMs{0};
@@ -2889,6 +2899,7 @@ int retOnlyPktImp = DobbyHook(reinterpret_cast<void*>(base + kRvaClientOnlyPacke
                                       reinterpret_cast<void*>(hook_ClientOnlyChangeAreaPacketImport),
                                       reinterpret_cast<void**>(&orig_ClientOnlyChangeAreaPacketImport));
     __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT", "skipping ResolveMonsterTarget (0x233FCE0) hook for crash isolation");
+    __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT", "SKILL_HOOK_PASSTHROUGH=%d", g_skillHookPassthrough.load(std::memory_order_acquire) ? 1 : 0);
     rva_audit::install(base);
         LOGI("DobbyHook [WARP_AUDIT] ClientOnlyChangeAreaPacket.Import ret=%d", retOnlyPktImp);
 #else
