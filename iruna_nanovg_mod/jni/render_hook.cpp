@@ -6,6 +6,8 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <chrono>
+#include <utility>
 #include <atomic>
 #include <array>
 #include <cstdint>
@@ -2774,6 +2776,27 @@ void* gameHookThread(void*) {
         LOGI("DobbyHook [WARP_AUDIT] ChangeAreaPacket.Import ret=%d", retPktImp);
 
         
+
+
+int retOnlyPktImp = DobbyHook(reinterpret_cast<void*>(base + kRvaClientOnlyPacketImport),
+                                      reinterpret_cast<void*>(hook_ClientOnlyChangeAreaPacketImport),
+                                      reinterpret_cast<void**>(&orig_ClientOnlyChangeAreaPacketImport));
+    rva_audit::install(base);
+        LOGI("DobbyHook [WARP_AUDIT] ClientOnlyChangeAreaPacket.Import ret=%d", retOnlyPktImp);
+#else
+        LOGI("WARP_AUDIT_PROBE_MODE=0 (disabled)");
+#endif
+    }
+#endif
+#if MOB_SCANNER_SAFE_PROBE_MODE == 1
+        LOGI("MOB_SCANNER_SAFE_PROBE_MODE=1 (updateMonsterData deferred until Player +5000ms; getInstance unhooked)");
+#else
+        LOGI("MOB_SCANNER_SAFE_PROBE_MODE=0 (disabled)");
+#endif
+    LOGI("Game hooks done");
+    return nullptr;
+}
+
 namespace rva_audit {
 struct AuditSlot {
     const char* tag;
@@ -2837,25 +2860,6 @@ static void install(uintptr_t base) {
     install_impl(base, std::make_index_sequence<sizeof(g_slots)/sizeof(g_slots[0])>{});
 }
 } // namespace rva_audit
-
-int retOnlyPktImp = DobbyHook(reinterpret_cast<void*>(base + kRvaClientOnlyPacketImport),
-                                      reinterpret_cast<void*>(hook_ClientOnlyChangeAreaPacketImport),
-                                      reinterpret_cast<void**>(&orig_ClientOnlyChangeAreaPacketImport));
-    rva_audit::install(base);
-        LOGI("DobbyHook [WARP_AUDIT] ClientOnlyChangeAreaPacket.Import ret=%d", retOnlyPktImp);
-#else
-        LOGI("WARP_AUDIT_PROBE_MODE=0 (disabled)");
-#endif
-    }
-#endif
-#if MOB_SCANNER_SAFE_PROBE_MODE == 1
-        LOGI("MOB_SCANNER_SAFE_PROBE_MODE=1 (updateMonsterData deferred until Player +5000ms; getInstance unhooked)");
-#else
-        LOGI("MOB_SCANNER_SAFE_PROBE_MODE=0 (disabled)");
-#endif
-    LOGI("Game hooks done");
-    return nullptr;
-}
 } // namespace
 
 extern "C" JNIEXPORT void JNICALL
