@@ -687,17 +687,26 @@ static bool compute_two_step_front_pos(float& outX, float& outY, float& outZ, fl
     if (!is_valid_ptr(rawPlayer, validAddr)) return false;
 
     float nextPos[3] = {0.0f, 0.0f, 0.0f};
+    float movePt[3]  = {0.0f, 0.0f, 0.0f};
     float rot[3]     = {0.0f, 0.0f, 0.0f};
     std::memcpy(nextPos, reinterpret_cast<const void*>(validAddr + PLAYER_NEXT_POS_OFFSET), sizeof(nextPos));
+    std::memcpy(movePt,  reinterpret_cast<const void*>(validAddr + PLAYER_MOVE_POINT_OFFSET), sizeof(movePt));
     std::memcpy(rot,     reinterpret_cast<const void*>(validAddr + OBJ3D_ROTATION_OFFSET), sizeof(rot));
 
-    if (!std::isfinite(nextPos[0]) || !std::isfinite(nextPos[1]) || !std::isfinite(nextPos[2]) || !std::isfinite(rot[1])) {
+    if (!std::isfinite(rot[1])) {
         return false;
     }
 
-    float px = nextPos[0];
-    float py = nextPos[1];
-    float pz = nextPos[2];
+    bool useMovePt = (!std::isfinite(nextPos[0]) || !std::isfinite(nextPos[1]) || !std::isfinite(nextPos[2]) ||
+                      (std::fabs(nextPos[0]) < 0.001f && std::fabs(nextPos[2]) < 0.001f));
+    const float* posSrc = useMovePt ? movePt : nextPos;
+    if (!std::isfinite(posSrc[0]) || !std::isfinite(posSrc[1]) || !std::isfinite(posSrc[2])) {
+        return false;
+    }
+
+    float px = posSrc[0];
+    float py = posSrc[1];
+    float pz = posSrc[2];
     float yawDeg = rot[1];
     float yawRad = yawDeg * 0.017453292519943295f;
 
@@ -1523,21 +1532,31 @@ void syncMenuStateToGame() {
                 lastCalibArea = curAreaCalib;
                 lastCalibSpecies = pickedSpecies;
                 float px = 0.0f, py = 0.0f, pz = 0.0f;
+                int posSrcTag = 0;
                 bool hasPlayerPos = false;
                 uintptr_t pAddr = 0;
                 if (is_valid_ptr(reinterpret_cast<void*>(g_lastPlayerInstance.load(std::memory_order_acquire)), pAddr)) {
                     float np[3] = {0.0f, 0.0f, 0.0f};
+                    float mp[3] = {0.0f, 0.0f, 0.0f};
                     std::memcpy(np, reinterpret_cast<const void*>(pAddr + PLAYER_NEXT_POS_OFFSET), sizeof(np));
-                    if (std::isfinite(np[0]) && std::isfinite(np[1]) && std::isfinite(np[2])) {
+                    std::memcpy(mp, reinterpret_cast<const void*>(pAddr + PLAYER_MOVE_POINT_OFFSET), sizeof(mp));
+                    bool npZero = (!std::isfinite(np[0]) || !std::isfinite(np[1]) || !std::isfinite(np[2]) ||
+                                   (std::fabs(np[0]) < 0.001f && std::fabs(np[2]) < 0.001f));
+                    if (!npZero) {
                         px = np[0]; py = np[1]; pz = np[2];
+                        posSrcTag = 258;
+                        hasPlayerPos = true;
+                    } else if (std::isfinite(mp[0]) && std::isfinite(mp[1]) && std::isfinite(mp[2])) {
+                        px = mp[0]; py = mp[1]; pz = mp[2];
+                        posSrcTag = 0xF8;
                         hasPlayerPos = true;
                     }
                 }
                 float ratioX = (hasPlayerPos && std::fabs(px) > 0.01f) ? (static_cast<float>(mobX) / px) : 0.0f;
                 float ratioZ = (hasPlayerPos && std::fabs(pz) > 0.01f) ? (static_cast<float>(mobZ) / pz) : 0.0f;
-                LOGI("MOB_CALIB area=%d species=%d uuid=%d mobXZ=(%d,%d) playerNext=(%.2f,%.2f,%.2f) okP=%d ratioXZ=(%.3f,%.3f) yaw=%.1f",
+                LOGI("MOB_CALIB area=%d species=%d uuid=%d mobXZ=(%d,%d) playerPos(0x%X)=(%.2f,%.2f,%.2f) okP=%d ratioXZ=(%.3f,%.3f) yaw=%.1f",
                      curAreaCalib, static_cast<int>(pickedSpecies), static_cast<int>(mobUuid),
-                     mobX, mobZ, px, py, pz, hasPlayerPos ? 1 : 0, ratioX, ratioZ, yaw);
+                     mobX, mobZ, posSrcTag, px, py, pz, hasPlayerPos ? 1 : 0, ratioX, ratioZ, yaw);
             }
             if (pendingProbeAfterPlayer) {
                 lastLoggedProbeSeq = pendingProbeSeq;
