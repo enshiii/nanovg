@@ -52,7 +52,7 @@
 
 // 0 = audit only, 1 = throttled/gated write m_nextPosition (0x14C) ke depan karakter
 #ifndef MONSTER_PULL_EXPERIMENT_MODE
-#define MONSTER_PULL_EXPERIMENT_MODE 0
+#define MONSTER_PULL_EXPERIMENT_MODE 1
 #endif
 
 namespace {
@@ -2002,7 +2002,35 @@ void syncMenuStateToGame() {
             pthread_mutex_unlock(&g_mobScanMutex);
         }
 
-        // NOTE: audit_monster_object_readonly removed from render thread to prevent UnityGfxDeviceW SIGSEGV
+        if (mobUnlocked && pickedSpecies > 0 && mobUuid != 0 &&
+            g_detectedMobCount.load(std::memory_order_acquire) > 0 &&
+            localLabels[idx][0] == 'I' && localLabels[idx][1] == 'D' && localLabels[idx][2] == ':') {
+            uintptr_t mgrAddr = g_lastMonsterMgrInst.load(std::memory_order_acquire);
+            uintptr_t validMgr = 0;
+            if (orig_MonsterMgr_findMonsterByUuid != nullptr &&
+                is_valid_ptr(reinterpret_cast<void*>(mgrAddr), validMgr)) {
+                void* mObj = orig_MonsterMgr_findMonsterByUuid(reinterpret_cast<void*>(validMgr), mobUuid);
+                uintptr_t mAddr = 0;
+                if (is_valid_ptr(mObj, mAddr)) {
+                    char lbl[48]{};
+                    int32_t lv = (orig_Monster_getLv != nullptr) ? orig_Monster_getLv(mObj) : 0;
+                    build_monster_label(mObj, pickedSpecies, lv, lbl, sizeof(lbl));
+                    if (lbl[0] != '\0') {
+                        std::snprintf(localLabels[idx], sizeof(localLabels[idx]), "%s", lbl);
+                        pthread_mutex_lock(&g_mobScanMutex);
+                        int nCur = g_detectedMobCount.load(std::memory_order_acquire);
+                        for (int i = 0; i < nCur; ++i) {
+                            if (g_detectedMobs[i].species == pickedSpecies) {
+                                if (lv > 0) g_detectedMobs[i].level = lv;
+                                std::snprintf(g_detectedMobs[i].label, sizeof(g_detectedMobs[i].label), "%s", lbl);
+                                break;
+                            }
+                        }
+                        pthread_mutex_unlock(&g_mobScanMutex);
+                    }
+                }
+            }
+        }
 
         float tx = 0.0f, ty = 0.0f, tz = 0.0f, yaw = 0.0f;
         bool okPos = false;
