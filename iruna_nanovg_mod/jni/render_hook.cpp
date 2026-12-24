@@ -679,6 +679,12 @@ static void reset_detected_mobs(int32_t newAreaId) {
     LOGI("MOB_SCAN reset list for areaID=%d", newAreaId);
 }
 
+static inline float wrap_yaw_deg(float deg) {
+    float w = std::fmod(deg, 360.0f);
+    if (w < 0.0f) w += 360.0f;
+    return w;
+}
+
 static bool compute_two_step_front_pos(float& outX, float& outY, float& outZ, float& outYawDeg, float stepUnits) {
     if (!is_mob_feature_unlocked()) return false;
     uintptr_t addr = g_lastPlayerInstance.load(std::memory_order_acquire);
@@ -707,7 +713,7 @@ static bool compute_two_step_front_pos(float& outX, float& outY, float& outZ, fl
     float px = posSrc[0];
     float py = posSrc[1];
     float pz = posSrc[2];
-    float yawDeg = rot[1];
+    float yawDeg = wrap_yaw_deg(rot[1]);
     float yawRad = yawDeg * 0.017453292519943295f;
 
     outX = px + std::sinf(yawRad) * stepUnits;
@@ -1554,9 +1560,10 @@ void syncMenuStateToGame() {
                 }
                 float ratioX = (hasPlayerPos && std::fabs(px) > 0.01f) ? (static_cast<float>(mobX) / px) : 0.0f;
                 float ratioZ = (hasPlayerPos && std::fabs(pz) > 0.01f) ? (static_cast<float>(mobZ) / pz) : 0.0f;
+                float yawWrapped = wrap_yaw_deg(yaw);
                 LOGI("MOB_CALIB area=%d species=%d uuid=%d mobXZ=(%d,%d) playerPos(0x%X)=(%.2f,%.2f,%.2f) okP=%d ratioXZ=(%.3f,%.3f) yaw=%.1f",
                      curAreaCalib, static_cast<int>(pickedSpecies), static_cast<int>(mobUuid),
-                     mobX, mobZ, posSrcTag, px, py, pz, hasPlayerPos ? 1 : 0, ratioX, ratioZ, yaw);
+                     mobX, mobZ, posSrcTag, px, py, pz, hasPlayerPos ? 1 : 0, ratioX, ratioZ, yawWrapped);
             }
             if (pendingProbeAfterPlayer) {
                 lastLoggedProbeSeq = pendingProbeSeq;
@@ -1610,8 +1617,20 @@ void syncMenuStateToGame() {
                          prevPos[0], prevPos[1], prevPos[2],
                          winPos[0], winPos[1], winPos[2]);
                 }
+                if (okPos && orig_Player_Move != nullptr) {
+                    uintptr_t pMoveAddr = 0;
+                    void* pMoveInst = resolve_player_instance();
+                    if (is_valid_ptr(pMoveInst, pMoveAddr)) {
+                        float prevMp[3] = {0.0f, 0.0f, 0.0f};
+                        std::memcpy(prevMp, reinterpret_cast<const void*>(pMoveAddr + PLAYER_MOVE_POINT_OFFSET), sizeof(prevMp));
+                        float targetMp[3] = {tx, prevMp[1], tz};
+                        std::memcpy(reinterpret_cast<void*>(pMoveAddr + PLAYER_MOVE_POINT_OFFSET), targetMp, sizeof(targetMp));
+                        LOGI("MOB_2STEP_LOCAL_MOVE seq=%d from=(%.2f,%.2f) to=(%.2f,%.2f) yaw=%.1f",
+                             lastLoggedProbeSeq, prevMp[0], prevMp[2], targetMp[0], targetMp[2], yaw);
+                    }
+                }
                 std::snprintf(g_menu.mobProbeStatus, sizeof(g_menu.mobProbeStatus),
-                              "Logged #%d (ID=%d)", lastLoggedProbeSeq, static_cast<int>(logSpecies));
+                              "2-Step #%d (ID=%d)", lastLoggedProbeSeq, static_cast<int>(logSpecies));
             }
         }
     }
