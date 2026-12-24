@@ -45,6 +45,11 @@
 #define MOB_SCANNER_SAFE_PROBE_MODE 1
 #endif
 
+// 0 = audit only (default aman), 1 = shadow-compare (catat diff saja), 2 = uji override 1x per panggilan (tanpa repeat)
+#ifndef SKILL_UUID_EXPERIMENT_MODE
+#define SKILL_UUID_EXPERIMENT_MODE 0
+#endif
+
 namespace {
 constexpr const char* kTargetLibName = "libil2cpp.so";
 
@@ -246,6 +251,10 @@ std::atomic<int> g_monsterAttackRepeat{1};
 std::atomic<int> g_skillUseRepeat{1};
 std::atomic<uint64_t> g_lastSkillUseMs{0};
 std::atomic<uint64_t> g_skillStuckWarnMs{0};
+std::atomic<int32_t> g_lastSkillTargetUuid{0};
+std::atomic<int8_t> g_lastSkillTargetKind{0};
+std::atomic<int> g_expOverrideCount{0};
+constexpr int kMaxExpOverridesPerSession = 6;
 
 std::atomic<bool> g_bossLoopEnabled{false};
 std::atomic<bool> g_bossDeadPending{false};
@@ -1141,33 +1150,82 @@ void hook_SkillUse(void* instance, int16_t skillID, int8_t skillLv, int32_t targ
     uint64_t now = nowMonotonicMs();
     uint64_t seq = auditSeq.fetch_add(1, std::memory_order_relaxed) + 1;
     uint64_t prevAudit = lastAuditLogMs.load(std::memory_order_relaxed);
+    int32_t prevTargetUuid = g_lastSkillTargetUuid.exchange(targetUUID, std::memory_order_acq_rel);
+    int8_t prevTargetKind = g_lastSkillTargetKind.exchange(targetKind, std::memory_order_acq_rel);
+
+    int32_t selectedSp = g_selectedMobSpecies.load(std::memory_order_acquire);
+    int32_t scannedUuid = 0;
+    int32_t scannedX = 0;
+    int32_t scannedZ = 0;
+    if (selectedSp > 0) {
+        pthread_mutex_lock(&g_mobScanMutex);
+        int n = g_detectedMobCount.load(std::memory_order_acquire);
+        for (int i = 0; i < n; ++i) {
+            if (g_detectedMobs[i].species == selectedSp) {
+                scannedUuid = g_detectedMobs[i].lastUuid;
+                scannedX = g_detectedMobs[i].lastX;
+                scannedZ = g_detectedMobs[i].lastZ;
+                break;
+            }
+        }
+        pthread_mutex_unlock(&g_mobScanMutex);
+    }
+
+    uintptr_t instAddr = 0;
+    int32_t instField10 = 0;
+    int32_t instField14 = 0;
+    if (is_valid_ptr(instance, instAddr)) {
+        instField10 = *reinterpret_cast<const int32_t*>(instAddr + 0x10);
+        instField14 = *reinterpret_cast<const int32_t*>(instAddr + 0x14);
+    }
+
     if (seq <= 30 || (now - prevAudit) >= 350ULL) {
         lastAuditLogMs.store(now, std::memory_order_relaxed);
-        int32_t selectedSp = g_selectedMobSpecies.load(std::memory_order_acquire);
-        int32_t scannedUuid = 0;
-        if (selectedSp > 0) {
-            pthread_mutex_lock(&g_mobScanMutex);
-            int n = g_detectedMobCount.load(std::memory_order_acquire);
-            for (int i = 0; i < n; ++i) {
-                if (g_detectedMobs[i].species == selectedSp) {
-                    scannedUuid = g_detectedMobs[i].lastUuid;
-                    break;
-                }
-            }
-            pthread_mutex_unlock(&g_mobScanMutex);
-        }
-        LOGI("SKILL_AUDIT #%llu inst=%p skillID=%d lv=%d targetUUID=%d targetKind=%d repeat=%d area=%d selSp=%d scanUUID=%d",
+        int32_t deltaUuid = targetUUID - prevTargetUuid;
+        LOGI("SKILL_AUDIT #%llu inst=%p skillID=%d lv=%d targetUUID=%d(prev=%d,d=%d) targetKind=%d(prev=%d) repeat=%d area=%d selSp=%d scanUUID=%d scanXZ=(%d,%d) f10=%d f14=%d expMode=%d",
              static_cast<unsigned long long>(seq),
              instance,
              static_cast<int>(skillID),
              static_cast<int>(skillLv),
-             targetUUID,
-             static_cast<int>(targetKind),
+             targetUUID, prevTargetUuid, deltaUuid,
+             static_cast<int>(targetKind), static_cast<int>(prevTargetKind),
              repeatCount,
              g_lastAreaMgrId.load(std::memory_order_acquire),
              selectedSp,
-             scannedUuid);
+             scannedUuid, scannedX, scannedZ,
+             instField10, instField14,
+             SKILL_UUID_EXPERIMENT_MODE);
     }
+
+    int32_t effectiveTargetUUID = targetUUID;
+    int effectiveRepeat = repeatCount;
+#if SKILL_UUID_EXPERIMENT_MODE == 1
+    bool matchedAnyScan = false;
+    pthread_mutex_lock(&g_mobScanMutex);
+    int scanN = g_detectedMobCount.load(std::memory_order_acquire);
+    for (int i = 0; i < scanN; ++i) {
+        if (g_detectedMobs[i].lastUuid == targetUUID) {
+            matchedAnyScan = true;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_mobScanMutex);
+    if (seq <= 40 || (now - prevAudit) >= 350ULL) {
+        LOGI("SKILL_EXP_SHADOW #%llu matchScan=%d targetUUID=%d scanUUID=%d",
+             static_cast<unsigned long long>(seq), matchedAnyScan ? 1 : 0, targetUUID, scannedUuid);
+    }
+#elif SKILL_UUID_EXPERIMENT_MODE == 2
+    if (scannedUuid != 0 && targetKind == 1) {
+        int expUsed = g_expOverrideCount.load(std::memory_order_acquire);
+        if (expUsed < kMaxExpOverridesPerSession) {
+            int nextExp = g_expOverrideCount.fetch_add(1, std::memory_order_acq_rel) + 1;
+            effectiveTargetUUID = scannedUuid;
+            effectiveRepeat = 1;
+            LOGI("SKILL_EXP_OVERRIDE #%d/%d origUUID=%d -> scanUUID=%d skillID=%d",
+                 nextExp, kMaxExpOverridesPerSession, targetUUID, effectiveTargetUUID, static_cast<int>(skillID));
+        }
+    }
+#endif
 
     uint64_t prevSkillMs = g_lastSkillUseMs.exchange(now, std::memory_order_acq_rel);
     if (prevSkillMs > 0 && (now - prevSkillMs) < 35ULL && repeatCount == 1) {
@@ -1182,8 +1240,8 @@ void hook_SkillUse(void* instance, int16_t skillID, int8_t skillLv, int32_t targ
     }
 
     inCall = true;
-    for (int i = 0; i < repeatCount; ++i) {
-        orig_SkillUse(instance, skillID, skillLv, targetUUID, targetKind);
+    for (int i = 0; i < effectiveRepeat; ++i) {
+        orig_SkillUse(instance, skillID, skillLv, effectiveTargetUUID, targetKind);
     }
     inCall = false;
 }
