@@ -1682,8 +1682,16 @@ int hook_Player_getDelayBarDraw(void* instance) {
     return val;
 }
 
+
+template <typename T>
+static auto sync_menu_pull_impl(const T& m, int) -> decltype(m.monsterPullEnabled, void()) {
+    g_monsterPullEnabled.store(m.monsterPullEnabled, std::memory_order_release);
+}
+template <typename T>
+static void sync_menu_pull_impl(const T&, long) {}
+
 void syncWarpRequestFromMenu() {
-    g_monsterPullEnabled.store(g_menu.monsterPullEnabled, std::memory_order_release);
+    sync_menu_pull_impl(g_menu, 0);
     int currentWarp = -1;
     bool loggedIn = false;
     {

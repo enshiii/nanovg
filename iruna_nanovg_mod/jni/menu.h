@@ -37,6 +37,7 @@ struct MenuState {
     int multiAttack = 1; // 1 - 10
     int multiSkill = 1;  // 1 - 5 (clamped in hook)
     bool bossLoop = false;
+    bool monsterPullEnabled = false;
     int howManyMonsterInBoss = 1; // 1 - 10
     bool mobScannerEnabled = true;
     int detectedMobCount = 0;
@@ -59,7 +60,7 @@ struct MenuState {
     float panelX = 240.0f;
     float panelY = 80.0f;
     float panelW = 540.0f;
-    float panelH = 685.0f;
+    float panelH = 740.0f;
 
     float hideBtnX = 60.0f;
     float hideBtnY = 140.0f;
