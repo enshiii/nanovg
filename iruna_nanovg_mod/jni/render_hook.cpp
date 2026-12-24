@@ -842,6 +842,7 @@ static void record_detected_mob(int32_t uuid, int32_t species, int32_t intx, int
         reset_detected_mobs(curArea);
     }
     if (species <= 0) return;
+    record_uuid_candidate(uuid, species);
 
     uint64_t now = nowMonotonicMs();
     bool isNew = false;
@@ -1777,9 +1778,9 @@ std::atomic<uint64_t> g_lastMonsterPullMs{0};
 std::atomic<int> g_monsterPullWriteCount{0};
 std::atomic<uint64_t> g_lastSkillActivityMs{0};
 std::atomic<int32_t> g_activeSkillTargetUuid{0};
-constexpr uint64_t kPullPauseAfterSkillMs = 1500ULL;
-constexpr int kMaxMonsterPullWritesPerSession = 100;
-constexpr uint64_t kMonsterPullCooldownMs = 350ULL;
+constexpr uint64_t kPullPauseAfterSkillMs = 600ULL;
+constexpr int kMaxMonsterPullWritesPerSession = 50000;
+constexpr uint64_t kMonsterPullCooldownMs = 180ULL;
 
 constexpr int kUuidCandidateCap = 32;
 struct UuidCandidateEntry {
@@ -1836,24 +1837,42 @@ static void maybe_pull_monster_next_pos_readonly_gated(int32_t selectedSpecies, 
     if (lastSkillMs > 0 && (now - lastSkillMs) < kPullPauseAfterSkillMs) return;
 
     uint64_t lastPull = g_lastMonsterPullMs.load(std::memory_order_acquire);
-    if (lastPull > 0 && (now - lastPull) < 900ULL) return;
-
-    int used = g_monsterPullWriteCount.load(std::memory_order_acquire);
-    if (used >= kMaxMonsterPullWritesPerSession) return;
+    if (lastPull > 0 && (now - lastPull) < kMonsterPullCooldownMs) return;
 
     uintptr_t mgrAddr = g_lastMonsterMgrInst.load(std::memory_order_acquire);
     uintptr_t validMgr = 0;
     if (!is_valid_ptr(reinterpret_cast<void*>(mgrAddr), validMgr)) return;
     if (orig_MonsterMgr_findMonsterByUuid == nullptr) return;
 
-    // Safe-pull: target-only candidate (active skill target UUID first, fallback to scannedUuid)
-    int32_t candidates[2]{0, 0};
+    // Collect ALL unique UUID candidates matching selectedSpecies from pool + activeTarget + scannedUuid
+    int32_t candidates[kUuidCandidateCap + 2]{};
     int candCount = 0;
+    auto pushUnique = [&](int32_t u) {
+        if (u == 0) return;
+        for (int k = 0; k < candCount; ++k) {
+            if (candidates[k] == u) return;
+        }
+        if (candCount < kUuidCandidateCap + 2) {
+            candidates[candCount++] = u;
+        }
+    };
+
     int32_t activeTarget = g_activeSkillTargetUuid.load(std::memory_order_acquire);
-    if (activeTarget != 0) candidates[candCount++] = activeTarget;
-    if (scannedUuid != 0 && scannedUuid != activeTarget) candidates[candCount++] = scannedUuid;
+    pushUnique(activeTarget);
+    pushUnique(scannedUuid);
+
+    pthread_mutex_lock(&g_uuidPoolMutex);
+    for (int i = 0; i < kUuidCandidateCap; ++i) {
+        if (g_uuidPool[i].uuid != 0 &&
+            (g_uuidPool[i].species == selectedSpecies || g_uuidPool[i].species <= 0)) {
+            pushUnique(g_uuidPool[i].uuid);
+        }
+    }
+    pthread_mutex_unlock(&g_uuidPoolMutex);
+
     if (candCount == 0) return;
 
+    int pulledThisTick = 0;
     for (int c = 0; c < candCount; ++c) {
         int32_t candUuid = candidates[c];
         void* monsterObj = orig_MonsterMgr_findMonsterByUuid(reinterpret_cast<void*>(validMgr), candUuid);
@@ -1871,7 +1890,7 @@ static void maybe_pull_monster_next_pos_readonly_gated(int32_t selectedSpecies, 
 
         float dx = tx - beforePos[0];
         float dz = tz - beforePos[2];
-        if ((dx * dx + dz * dz) < (0.25f * 0.25f)) continue;
+        if ((dx * dx + dz * dz) < (0.20f * 0.20f)) continue;
 
         (void)ty;
         float safeY = std::isfinite(beforePos[1]) ? beforePos[1] : ty;
@@ -1882,16 +1901,20 @@ static void maybe_pull_monster_next_pos_readonly_gated(int32_t selectedSpecies, 
         }
 
         mark_uuid_candidate_pulled(candUuid, now);
+        ++pulledThisTick;
         int nextUsed = g_monsterPullWriteCount.fetch_add(1, std::memory_order_acq_rel) + 1;
-        g_lastMonsterPullMs.store(now, std::memory_order_release);
+        if (nextUsed <= 40 || (nextUsed % 25) == 0) {
+            LOGI("MONSTER_PULL_ALL #%d src=pool[%d/%d] obj=0x%llx sp=%d uuid=%d hp=%d before=(%.2f,%.2f,%.2f) -> after=(%.2f,%.2f,%.2f)",
+                 nextUsed, c, candCount,
+                 static_cast<unsigned long long>(mAddr),
+                 mSpecies, mUuid, mHp,
+                 beforePos[0], beforePos[1], beforePos[2],
+                 targetPos[0], targetPos[1], targetPos[2]);
+        }
+    }
 
-        LOGI("MONSTER_PULL_WRITE #%d/%d src=pool[%d/%d] obj=0x%llx sp=%d uuid=%d hp=%d before=(%.2f,%.2f,%.2f) -> after=(%.2f,%.2f,%.2f)",
-             nextUsed, kMaxMonsterPullWritesPerSession, c, candCount,
-             static_cast<unsigned long long>(mAddr),
-             mSpecies, mUuid, mHp,
-             beforePos[0], beforePos[1], beforePos[2],
-             targetPos[0], targetPos[1], targetPos[2]);
-        break;
+    if (pulledThisTick > 0) {
+        g_lastMonsterPullMs.store(now, std::memory_order_release);
     }
 #else
     (void)selectedSpecies;
