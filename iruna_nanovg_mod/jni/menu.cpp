@@ -246,6 +246,24 @@ void drawLoginView(NVGcontext* vg, const PanelLayout& p, const MenuState& state,
              nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE,
              state.authChecking ? "CHECKING..." : "LOGIN");
 }
+
+void formatSelectedMobLabel(const MenuState& state, char* out, size_t outLen) {
+    if (!out || outLen == 0) return;
+    int cnt = std::min(state.detectedMobCount, 8);
+    int idx = state.selectedMobIdx;
+    if (cnt > 0 && idx >= 0 && idx < cnt && state.detectedMobLabels[idx][0] != '\0') {
+        std::snprintf(out, outLen, "%s (%d/%d)", state.detectedMobLabels[idx], idx + 1, cnt);
+        return;
+    }
+    if (state.selectedMobSpecies > 0) {
+        std::snprintf(out, outLen, "Mob #%d (%d/%d)",
+                      static_cast<int>(state.selectedMobSpecies),
+                      idx + 1,
+                      std::max(1, cnt));
+        return;
+    }
+    std::snprintf(out, outLen, "Mob: None (%d)", state.detectedMobCount);
+}
 } // namespace
 
 void setMenuKeyInput(MenuState& state, const char* key) {
@@ -340,7 +358,10 @@ void initDefaultMenu(MenuState& state) {
     state.howManyMonsterInBoss = 1;
     state.mobScannerEnabled = true;
     state.detectedMobCount = 0;
-    for (int i = 0; i < 8; ++i) state.detectedMobSpecies[i] = 0;
+    for (int i = 0; i < 8; ++i) {
+        state.detectedMobSpecies[i] = 0;
+        state.detectedMobLabels[i][0] = '\0';
+    }
     state.selectedMobIdx = 0;
     state.selectedMobSpecies = -1;
     state.mobProbeEnabled = false;
@@ -484,7 +505,7 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
                 break;
             }
 
-            // Baris 6: Mob Scanner toggle + Prev/Next ID selector
+            // Baris 6: Mob Scanner toggle + Next Monster selector
             float rScan = p.startY + 6 * (p.rowH + p.rowGap);
             float halfW = (p.contentW - 10.0f) * 0.5f;
             if (hitRectPad(x, y, p.contentX, rScan, halfW, p.rowH, rowPad)) {
@@ -506,8 +527,10 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
                 state.mobProbeEnabled = !state.mobProbeEnabled;
                 if (state.mobProbeEnabled) {
                     state.mobProbeSeq += 1;
+                    char lbl[48]{};
+                    formatSelectedMobLabel(state, lbl, sizeof(lbl));
                     std::snprintf(state.mobProbeStatus, sizeof(state.mobProbeStatus),
-                                  "Probe ON (ID=%d)", static_cast<int>(state.selectedMobSpecies));
+                                  "Probe ON (%s)", lbl);
                 } else {
                     std::snprintf(state.mobProbeStatus, sizeof(state.mobProbeStatus), "Probe OFF");
                 }
@@ -685,20 +708,13 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
                  nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE,
                  state.mobScannerEnabled ? "Mob Scan: ON" : "Mob Scan: OFF");
 
-        char pickTxt[48];
-        if (state.selectedMobSpecies > 0) {
-            std::snprintf(pickTxt, sizeof(pickTxt), "Mob ID: %d (%d/%d)",
-                          static_cast<int>(state.selectedMobSpecies),
-                          state.selectedMobIdx + 1,
-                          std::max(1, std::min(state.detectedMobCount, 8)));
-        } else {
-            std::snprintf(pickTxt, sizeof(pickTxt), "Mob ID: None (%d)", state.detectedMobCount);
-        }
+        char pickTxt[64];
+        formatSelectedMobLabel(state, pickTxt, sizeof(pickTxt));
         nvgBeginPath(vg);
         nvgRoundedRect(vg, p.contentX + halfW + 10.0f, rScan, halfW, p.rowH, 6.0f);
         nvgFillColor(vg, nvgRGBA(44, 126, 238, 235));
         nvgFill(vg);
-        drawText(vg, font, p.contentX + halfW + 10.0f + halfW * 0.5f, rScan + p.rowH * 0.5f + 1.0f, 13.0f,
+        drawText(vg, font, p.contentX + halfW + 10.0f + halfW * 0.5f, rScan + p.rowH * 0.5f + 1.0f, 12.5f,
                  nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, pickTxt);
 
         float rProbe = p.startY + 7 * (p.rowH + p.rowGap);

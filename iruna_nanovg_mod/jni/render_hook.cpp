@@ -70,6 +70,12 @@ constexpr uintptr_t OBJ3D_ROTATION_OFFSET          = 0x6C;   // Vector3 (yaw = .
 constexpr uintptr_t kRvaMonsterMgrGetInstance      = 0x231BBE0;
 constexpr uintptr_t kRvaMonsterMgrUpdateData       = 0x2320B58;
 constexpr uintptr_t kRvaMonsterMgrFindByUuid       = 0x2321E40;
+constexpr uintptr_t kRvaMonsterMgrUpdatePos        = 0x2322004;
+constexpr uintptr_t kRvaMonsterGetHP               = 0x231EF04;
+constexpr uintptr_t kRvaMonsterGetUUID             = 0x231EF1C;
+constexpr uintptr_t kRvaMonsterGetLv               = 0x231EF3C;
+constexpr uintptr_t kRvaMonsterGetSpecies          = 0x231EF5C;
+constexpr uintptr_t kRvaMonsterGetKeyName          = 0x231F0C4;
 constexpr uintptr_t PLAYER_TARGET_MONSTER_OFFSET   = 0x70;
 constexpr uintptr_t MONSTER_UUID_OFFSET            = 0x124;
 constexpr uintptr_t MONSTER_SPECIES_OFFSET         = 0x128;
@@ -306,6 +312,84 @@ void* (*orig_Player_get_Instance)() = nullptr;
 void* (*orig_MonsterMgr_getInstance)() = nullptr;
 void (*orig_MonsterMgr_updateMonsterData)(void* instance, int32_t uuid, int32_t species, int32_t intx, int32_t intz, int32_t monopoly) = nullptr;
 
+
+using Il2CppStrFn = void* (*)(void* instance);
+using Il2CppIntFn = int32_t (*)(void* instance);
+using MonsterMgr_updatePos_fn = void (*)(void* instance, void* monster, float x, float y, float z);
+
+Il2CppStrFn orig_Monster_getKeyName = nullptr;
+Il2CppIntFn orig_Monster_getLv = nullptr;
+Il2CppIntFn orig_Monster_getSpecies = nullptr;
+Il2CppIntFn orig_Monster_getUUID = nullptr;
+Il2CppIntFn orig_Monster_getHP = nullptr;
+MonsterMgr_updatePos_fn orig_MonsterMgr_updateMonsterPos = nullptr;
+
+static bool read_il2cpp_string_to_utf8(void* strObj, char* outBuf, size_t outSize) {
+#if defined(__aarch64__)
+    if (!outBuf || outSize == 0) return false;
+    outBuf[0] = '\0';
+    uintptr_t addr = 0;
+    if (!is_valid_ptr(strObj, addr)) return false;
+    int32_t len = *reinterpret_cast<const int32_t*>(addr + 0x10);
+    if (len <= 0 || len > 128) return false;
+    const uint16_t* chars = reinterpret_cast<const uint16_t*>(addr + 0x14);
+    size_t w = 0;
+    for (int32_t i = 0; i < len && w + 4 < outSize; ++i) {
+        uint16_t c = chars[i];
+        if (c == 0) break;
+        if (c < 0x80) {
+            outBuf[w++] = static_cast<char>(c);
+        } else if (c < 0x800) {
+            outBuf[w++] = static_cast<char>(0xC0 | (c >> 6));
+            outBuf[w++] = static_cast<char>(0x80 | (c & 0x3F));
+        } else {
+            outBuf[w++] = static_cast<char>(0xE0 | (c >> 12));
+            outBuf[w++] = static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            outBuf[w++] = static_cast<char>(0x80 | (c & 0x3F));
+        }
+    }
+    outBuf[w] = '\0';
+    return w > 0;
+#else
+    (void)strObj; (void)outBuf; (void)outSize;
+    return false;
+#endif
+}
+
+static void build_monster_label(void* monsterObj, int32_t fallbackSpecies, int32_t fallbackLv,
+                                char* outLabel, size_t outSize) {
+    if (!outLabel || outSize == 0) return;
+    outLabel[0] = '\0';
+    char nameBuf[40]{};
+    int32_t lv = fallbackLv;
+
+#if defined(__aarch64__)
+    uintptr_t mAddr = 0;
+    if (is_valid_ptr(monsterObj, mAddr)) {
+        if (orig_Monster_getLv != nullptr) {
+            int32_t v = orig_Monster_getLv(monsterObj);
+            if (v > 0 && v <= 999) lv = v;
+        }
+        if (orig_Monster_getKeyName != nullptr) {
+            void* strObj = orig_Monster_getKeyName(monsterObj);
+            read_il2cpp_string_to_utf8(strObj, nameBuf, sizeof(nameBuf));
+        }
+    }
+#else
+    (void)monsterObj;
+#endif
+
+    if (nameBuf[0] != '\0' && lv > 0) {
+        std::snprintf(outLabel, outSize, "%s Lv.%d", nameBuf, lv);
+    } else if (nameBuf[0] != '\0') {
+        std::snprintf(outLabel, outSize, "%s", nameBuf);
+    } else if (fallbackSpecies > 0 && lv > 0) {
+        std::snprintf(outLabel, outSize, "ID:%d Lv.%d", fallbackSpecies, lv);
+    } else if (fallbackSpecies > 0) {
+        std::snprintf(outLabel, outSize, "ID:%d", fallbackSpecies);
+    }
+}
+
 struct DetectedMobEntry {
     int32_t species;
     int32_t lastUuid;
@@ -313,6 +397,8 @@ struct DetectedMobEntry {
     int32_t lastZ;
     int32_t seenCount;
     uint64_t lastSeenMs;
+    int32_t level;
+    char label[48];
 };
 constexpr int kMaxDetectedMobs = 64;
 DetectedMobEntry g_detectedMobs[kMaxDetectedMobs]{};
@@ -786,6 +872,31 @@ static void record_detected_mob(int32_t uuid, int32_t species, int32_t intx, int
         totalCount = n;
     }
     pthread_mutex_unlock(&g_mobScanMutex);
+
+    uintptr_t mgrAddr = g_lastMonsterMgrInst.load(std::memory_order_acquire);
+    uintptr_t validMgr = 0;
+    if (uuid != 0 && orig_MonsterMgr_findMonsterByUuid != nullptr &&
+        is_valid_ptr(reinterpret_cast<void*>(mgrAddr), validMgr)) {
+        void* mObj = orig_MonsterMgr_findMonsterByUuid(reinterpret_cast<void*>(validMgr), uuid);
+        uintptr_t mAddr = 0;
+        if (is_valid_ptr(mObj, mAddr)) {
+            char lbl[48]{};
+            int32_t lv = (orig_Monster_getLv != nullptr) ? orig_Monster_getLv(mObj) : 0;
+            build_monster_label(mObj, species, lv, lbl, sizeof(lbl));
+            if (lbl[0] != ' ') {
+                pthread_mutex_lock(&g_mobScanMutex);
+                int nCur = g_detectedMobCount.load(std::memory_order_acquire);
+                for (int i = 0; i < nCur; ++i) {
+                    if (g_detectedMobs[i].species == species) {
+                        if (lv > 0) g_detectedMobs[i].level = lv;
+                        std::snprintf(g_detectedMobs[i].label, sizeof(g_detectedMobs[i].label), "%s", lbl);
+                        break;
+                    }
+                }
+                pthread_mutex_unlock(&g_mobScanMutex);
+            }
+        }
+    }
 
     if (isNew) {
         bool playerReady = g_playerInstanceReady.load(std::memory_order_acquire);
@@ -1617,11 +1728,27 @@ static void audit_monster_object_readonly(int32_t selectedSpecies, int32_t scann
     lastLoggedUuid = mUuid;
     lastLoggedSpecies = mSpecies;
 
-    LOGI("MONSTER_OBJ_AUDIT src=%s mgr=0x%llx obj=0x%llx selSp=%d scanUUID=%d mUUID=%d mSp=%d mHP=%d nextPos=(%.2f,%.2f,%.2f)",
+    char mLabel[48]{};
+    int32_t mLv = (orig_Monster_getLv != nullptr) ? orig_Monster_getLv(monsterObj) : 0;
+    build_monster_label(monsterObj, mSpecies, mLv, mLabel, sizeof(mLabel));
+    if (mLabel[0] != ' ') {
+        pthread_mutex_lock(&g_mobScanMutex);
+        int nCur = g_detectedMobCount.load(std::memory_order_acquire);
+        for (int i = 0; i < nCur; ++i) {
+            if (g_detectedMobs[i].species == mSpecies) {
+                if (mLv > 0) g_detectedMobs[i].level = mLv;
+                std::snprintf(g_detectedMobs[i].label, sizeof(g_detectedMobs[i].label), "%s", mLabel);
+                break;
+            }
+        }
+        pthread_mutex_unlock(&g_mobScanMutex);
+    }
+    LOGI("MONSTER_OBJ_AUDIT src=%s mgr=0x%llx obj=0x%llx selSp=%d scanUUID=%d mUUID=%d mSp=%d mHP=%d label=%s nextPos=(%.2f,%.2f,%.2f)",
          srcTag,
          static_cast<unsigned long long>(validMgr),
          static_cast<unsigned long long>(mAddr),
          selectedSpecies, scannedUuid, mUuid, mSpecies, mHp,
+         mLabel[0] ? mLabel : "-",
          nextPos[0], nextPos[1], nextPos[2]);
 #else
     (void)selectedSpecies;
@@ -1812,6 +1939,7 @@ void syncMenuStateToGame() {
     g_mobScannerEnabled.store(mobUnlocked && snap.mobScannerEnabled, std::memory_order_release);
     {
         int localSpecies[8] = {0};
+        char localLabels[8][48]{};
         int cnt = 0;
         int copyN = 0;
         if (mobUnlocked) {
@@ -1820,6 +1948,11 @@ void syncMenuStateToGame() {
             copyN = cnt < 8 ? cnt : 8;
             for (int i = 0; i < copyN; ++i) {
                 localSpecies[i] = g_detectedMobs[i].species;
+                if (g_detectedMobs[i].label[0] != ' ') {
+                    std::snprintf(localLabels[i], sizeof(localLabels[i]), "%s", g_detectedMobs[i].label);
+                } else {
+                    std::snprintf(localLabels[i], sizeof(localLabels[i]), "ID:%d", localSpecies[i]);
+                }
             }
             pthread_mutex_unlock(&g_mobScanMutex);
         }
@@ -1916,6 +2049,11 @@ void syncMenuStateToGame() {
             g_menu.detectedMobCount = cnt;
             for (int i = 0; i < 8; ++i) {
                 g_menu.detectedMobSpecies[i] = (i < copyN) ? localSpecies[i] : 0;
+                if (i < copyN) {
+                    std::snprintf(g_menu.detectedMobLabels[i], sizeof(g_menu.detectedMobLabels[i]), "%s", localLabels[i]);
+                } else {
+                    g_menu.detectedMobLabels[i][0] = ' ';
+                }
             }
             g_menu.selectedMobIdx = (copyN > 0) ? idx : 0;
             g_menu.selectedMobSpecies = pickedSpecies;
@@ -2355,8 +2493,22 @@ void* gameHookThread(void*) {
     if (base) {
         orig_MonsterMgr_findMonsterByUuid =
             reinterpret_cast<MonsterMgr_findByUuid_fn>(base + kRvaMonsterMgrFindByUuid);
-        LOGI("Resolved MonsterManager.findMonsterByUUID va=0x%llx",
-             static_cast<unsigned long long>(base + kRvaMonsterMgrFindByUuid));
+        orig_MonsterMgr_updateMonsterPos =
+            reinterpret_cast<MonsterMgr_updatePos_fn>(base + kRvaMonsterMgrUpdatePos);
+        orig_Monster_getKeyName =
+            reinterpret_cast<Il2CppStrFn>(base + kRvaMonsterGetKeyName);
+        orig_Monster_getLv =
+            reinterpret_cast<Il2CppIntFn>(base + kRvaMonsterGetLv);
+        orig_Monster_getSpecies =
+            reinterpret_cast<Il2CppIntFn>(base + kRvaMonsterGetSpecies);
+        orig_Monster_getUUID =
+            reinterpret_cast<Il2CppIntFn>(base + kRvaMonsterGetUUID);
+        orig_Monster_getHP =
+            reinterpret_cast<Il2CppIntFn>(base + kRvaMonsterGetHP);
+        LOGI("Resolved MonsterManager.findMonsterByUUID va=0x%llx getKeyName=0x%llx getLv=0x%llx",
+             static_cast<unsigned long long>(base + kRvaMonsterMgrFindByUuid),
+             static_cast<unsigned long long>(base + kRvaMonsterGetKeyName),
+             static_cast<unsigned long long>(base + kRvaMonsterGetLv));
 
         int retGetInst = DobbyHook(reinterpret_cast<void*>(base + kRvaPlayerGetInstance),
                                    reinterpret_cast<void*>(hook_Player_get_Instance),

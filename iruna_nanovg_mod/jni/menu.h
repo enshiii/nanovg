@@ -41,6 +41,7 @@ struct MenuState {
     bool mobScannerEnabled = true;
     int detectedMobCount = 0;
     int detectedMobSpecies[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    char detectedMobLabels[8][48] = {};
     int selectedMobIdx = 0;
     int32_t selectedMobSpecies = -1;
     bool mobProbeEnabled = false;
