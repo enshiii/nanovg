@@ -2566,6 +2566,70 @@ void flushQueuedChangeAreaOnMainThread() {
     call_client_socket_change_area(areaID, warpX, warpZ);
 }
 
+namespace rva_audit {
+struct AuditSlot {
+    const char* tag;
+    uintptr_t rva;
+    void* orig = nullptr;
+    std::atomic<uint64_t> count{0};
+    std::atomic<int64_t> last_ms{0};
+};
+
+static int64_t now_ms() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+template <size_t Idx>
+static void audit_entry(void* a0, void* a1, void* a2, void* a3);
+
+static AuditSlot g_slots[] = {
+    {"RecvMonsterFromAttack", kRvaAudit_RecvMonsterFromAttack},
+    {"RecvSkillUse", kRvaAudit_RecvSkillUse},
+    {"RecvHpMpChange", kRvaAudit_RecvHpMpChange},
+    {"ClientSocketSetError", kRvaAudit_ClientSocketSetError},
+    {"CheckSkillCondition", kRvaAudit_CheckSkillCondition},
+    {"ShowSkillFailedLog", kRvaAudit_ShowSkillFailedLog},
+    {"CalcSkillRange", kRvaAudit_CalcSkillRange},
+    {"BattleLogAddDealDmg", kRvaAudit_BattleLogAddDealDmg},
+};
+
+template <size_t Idx>
+static void audit_entry(void* a0, void* a1, void* a2, void* a3) {
+    auto& s = g_slots[Idx];
+    uint64_t n = s.count.fetch_add(1, std::memory_order_relaxed) + 1;
+    int64_t t = now_ms();
+    int64_t prev = s.last_ms.load(std::memory_order_relaxed);
+    if (n <= 5 || (t - prev) >= 500) {
+        s.last_ms.store(t, std::memory_order_relaxed);
+        __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
+            "[%s #%llu] a0=%p a1=%p a2=%p a3=%p",
+            s.tag, (unsigned long long)n, a0, a1, a2, a3);
+    }
+    using Fn = void(*)(void*, void*, void*, void*);
+    if (s.orig) {
+        reinterpret_cast<Fn>(s.orig)(a0, a1, a2, a3);
+    }
+}
+
+template <size_t... Is>
+static void install_impl(uintptr_t base, std::index_sequence<Is...>) {
+    (void)std::initializer_list<int>{([&]() {
+        auto& s = g_slots[Is];
+        void* target = reinterpret_cast<void*>(base + s.rva);
+        int ret = DobbyHook(target,
+            reinterpret_cast<void*>(&audit_entry<Is>), &s.orig);
+        __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
+            "hook %s rva=0x%llx ret=%d orig=%p",
+            s.tag, (unsigned long long)s.rva, ret, s.orig);
+    }(), 0)...};
+}
+
+static void install(uintptr_t base) {
+    install_impl(base, std::make_index_sequence<sizeof(g_slots)/sizeof(g_slots[0])>{});
+}
+} // namespace rva_audit
+
 void* gameHookThread(void*) {
     while (!isLibraryLoaded(kTargetLibName)) {
         sleep(1);
@@ -2797,69 +2861,7 @@ int retOnlyPktImp = DobbyHook(reinterpret_cast<void*>(base + kRvaClientOnlyPacke
     return nullptr;
 }
 
-namespace rva_audit {
-struct AuditSlot {
-    const char* tag;
-    uintptr_t rva;
-    void* orig = nullptr;
-    std::atomic<uint64_t> count{0};
-    std::atomic<int64_t> last_ms{0};
-};
 
-static int64_t now_ms() {
-    using namespace std::chrono;
-    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
-}
-
-template <int Idx>
-static void audit_entry(void* a0, void* a1, void* a2, void* a3);
-
-static AuditSlot g_slots[] = {
-    {"RecvMonsterFromAttack", kRvaAudit_RecvMonsterFromAttack},
-    {"RecvSkillUse", kRvaAudit_RecvSkillUse},
-    {"RecvHpMpChange", kRvaAudit_RecvHpMpChange},
-    {"ClientSocketSetError", kRvaAudit_ClientSocketSetError},
-    {"CheckSkillCondition", kRvaAudit_CheckSkillCondition},
-    {"ShowSkillFailedLog", kRvaAudit_ShowSkillFailedLog},
-    {"CalcSkillRange", kRvaAudit_CalcSkillRange},
-    {"BattleLogAddDealDmg", kRvaAudit_BattleLogAddDealDmg},
-};
-
-template <int Idx>
-static void audit_entry(void* a0, void* a1, void* a2, void* a3) {
-    auto& s = g_slots[Idx];
-    uint64_t n = s.count.fetch_add(1, std::memory_order_relaxed) + 1;
-    int64_t t = now_ms();
-    int64_t prev = s.last_ms.load(std::memory_order_relaxed);
-    if (n <= 5 || (t - prev) >= 500) {
-        s.last_ms.store(t, std::memory_order_relaxed);
-        __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
-            "[%s #%llu] a0=%p a1=%p a2=%p a3=%p",
-            s.tag, (unsigned long long)n, a0, a1, a2, a3);
-    }
-    using Fn = void(*)(void*, void*, void*, void*);
-    if (s.orig) {
-        reinterpret_cast<Fn>(s.orig)(a0, a1, a2, a3);
-    }
-}
-
-template <int... Is>
-static void install_impl(uintptr_t base, std::integer_sequence<int, Is...>) {
-    (void)std::initializer_list<int>{([&]() {
-        auto& s = g_slots[Is];
-        void* target = reinterpret_cast<void*>(base + s.rva);
-        int ret = DobbyHook(target,
-            reinterpret_cast<void*>(&audit_entry<Is>), &s.orig);
-        __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
-            "hook %s rva=0x%llx ret=%d orig=%p",
-            s.tag, (unsigned long long)s.rva, ret, s.orig);
-    }(), 0)...};
-}
-
-static void install(uintptr_t base) {
-    install_impl(base, std::make_index_sequence<sizeof(g_slots)/sizeof(g_slots[0])>{});
-}
-} // namespace rva_audit
 } // namespace
 
 extern "C" JNIEXPORT void JNICALL
