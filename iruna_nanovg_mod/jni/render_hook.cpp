@@ -47,7 +47,7 @@
 
 // 0 = audit only (default aman), 1 = shadow-compare (catat diff saja), 2 = uji override 1x per panggilan (tanpa repeat)
 #ifndef SKILL_UUID_EXPERIMENT_MODE
-#define SKILL_UUID_EXPERIMENT_MODE 2
+#define SKILL_UUID_EXPERIMENT_MODE 0
 #endif
 
 namespace {
@@ -90,6 +90,9 @@ constexpr uintptr_t kRvaPlayerMove                = 0x234B420;
 constexpr uintptr_t kRvaSetWarp                   = 0x2ABAA6C;
 constexpr uintptr_t kRvaMonsterToAttack           = 0x221A16C;
 constexpr uintptr_t kRvaSkillUse                  = 0x221A1E4;
+constexpr uintptr_t kRvaPlayerSkillUse            = 0x22DF714;
+constexpr uintptr_t kRvaUseNativeSkillPrep        = 0x22DF744;
+constexpr uintptr_t kRvaSetTargetUuid             = 0x23CD3EC;
 
 constexpr uintptr_t kRvaSetItemDelay              = 0x2347FF8;
 constexpr uintptr_t kRvaGetDelayTime              = 0x268A238;
@@ -1134,6 +1137,27 @@ void hook_MonsterToAttack(void* instance, int monsterID, int skillID) {
     inCall = false;
 }
 
+void (*orig_Player_skillUse)(void* instance, int32_t targetUUID, int32_t targetKind, int32_t skillID, int32_t skillLv) = nullptr;
+void (*orig_UseNativeSkillPrep)(void* instance, int32_t targetUUID, int32_t targetKind, int32_t skillID, int32_t skillLv) = nullptr;
+void (*orig_setTargetUuid)(void* instance, int32_t uuid) = nullptr;
+
+void hook_Player_skillUse(void* instance, int32_t targetUUID, int32_t targetKind, int32_t skillID, int32_t skillLv) {
+    LOGI("SRC_SKILL_USE inst=%p uuid=%d kind=%d skill=%d lv=%d",
+         instance, targetUUID, targetKind, skillID, skillLv);
+    if (orig_Player_skillUse) orig_Player_skillUse(instance, targetUUID, targetKind, skillID, skillLv);
+}
+
+void hook_UseNativeSkillPrep(void* instance, int32_t targetUUID, int32_t targetKind, int32_t skillID, int32_t skillLv) {
+    LOGI("SRC_SKILL_PREP inst=%p uuid=%d kind=%d skill=%d lv=%d",
+         instance, targetUUID, targetKind, skillID, skillLv);
+    if (orig_UseNativeSkillPrep) orig_UseNativeSkillPrep(instance, targetUUID, targetKind, skillID, skillLv);
+}
+
+void hook_setTargetUuid(void* instance, int32_t uuid) {
+    LOGI("SRC_SET_TARGET inst=%p uuid=%d", instance, uuid);
+    if (orig_setTargetUuid) orig_setTargetUuid(instance, uuid);
+}
+
 void hook_SkillUse(void* instance, int16_t skillID, int8_t skillLv, int32_t targetUUID, int8_t targetKind) {
     static thread_local bool inCall = false;
     static std::atomic<uint64_t> auditSeq{0};
@@ -2128,6 +2152,21 @@ void* gameHookThread(void*) {
                                reinterpret_cast<void*>(hook_SkillUse),
                                reinterpret_cast<void**>(&orig_SkillUse));
         LOGI("DobbyHook SkillUse ret=%d", retSkl);
+
+        int retPSkill = DobbyHook(reinterpret_cast<void*>(base + kRvaPlayerSkillUse),
+                                  reinterpret_cast<void*>(hook_Player_skillUse),
+                                  reinterpret_cast<void**>(&orig_Player_skillUse));
+        LOGI("DobbyHook Player.skillUse ret=%d", retPSkill);
+
+        int retSkillPrep = DobbyHook(reinterpret_cast<void*>(base + kRvaUseNativeSkillPrep),
+                                     reinterpret_cast<void*>(hook_UseNativeSkillPrep),
+                                     reinterpret_cast<void**>(&orig_UseNativeSkillPrep));
+        LOGI("DobbyHook UseNativeSkillPreparation ret=%d", retSkillPrep);
+
+        int retSetTarget = DobbyHook(reinterpret_cast<void*>(base + kRvaSetTargetUuid),
+                                     reinterpret_cast<void*>(hook_setTargetUuid),
+                                     reinterpret_cast<void**>(&orig_setTargetUuid));
+        LOGI("DobbyHook setTargetUuid ret=%d", retSetTarget);
 
         int retItemDelay = DobbyHook(reinterpret_cast<void*>(base + kRvaSetItemDelay),
                                      reinterpret_cast<void*>(hook_setItemDelay),
