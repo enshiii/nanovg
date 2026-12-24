@@ -432,7 +432,8 @@ bool is_valid_ptr(void* instance, uintptr_t& outAddr) {
 #if defined(__aarch64__)
     if (instance == nullptr) return false;
     uintptr_t addr = reinterpret_cast<uintptr_t>(instance);
-    if (addr < 0x10000ULL || (addr & 0xFFFF000000000000ULL) != 0 || (addr & 0x7ULL) != 0) {
+    // Android arm64 user-space VA range guard (prevents tagged/corrupted pointers like 0x41b4f6c4)
+    if (addr < 0x10000ULL || addr > 0x00007FFFFFFFFFFFULL || (addr & 0x7ULL) != 0) {
         return false;
     }
     outAddr = addr;
@@ -1981,9 +1982,7 @@ void syncMenuStateToGame() {
             pthread_mutex_unlock(&g_mobScanMutex);
         }
 
-        if (mobUnlocked && hasMobCoords) {
-            audit_monster_object_readonly(pickedSpecies, mobUuid);
-        }
+        // NOTE: audit_monster_object_readonly removed from render thread to prevent UnityGfxDeviceW SIGSEGV
 
         float tx = 0.0f, ty = 0.0f, tz = 0.0f, yaw = 0.0f;
         bool okPos = false;
