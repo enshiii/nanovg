@@ -64,6 +64,12 @@ constexpr uintptr_t OBJ3D_ROTATION_OFFSET          = 0x6C;   // Vector3 (yaw = .
 
 constexpr uintptr_t kRvaMonsterMgrGetInstance      = 0x231BBE0;
 constexpr uintptr_t kRvaMonsterMgrUpdateData       = 0x2320B58;
+constexpr uintptr_t kRvaMonsterMgrFindByUuid       = 0x2321E40;
+constexpr uintptr_t PLAYER_TARGET_MONSTER_OFFSET   = 0x70;
+constexpr uintptr_t MONSTER_UUID_OFFSET            = 0x124;
+constexpr uintptr_t MONSTER_SPECIES_OFFSET         = 0x128;
+constexpr uintptr_t MONSTER_HP_OFFSET              = 0x138;
+constexpr uintptr_t MONSTER_NEXT_POS_OFFSET        = 0x14C;
 constexpr float     kTwoStepDistanceUnits          = 2.0f;   // 2 langkah (tuning via logcat)
 
 constexpr int32_t TARGET_WARP8_AREA_ID = 80000;
@@ -1539,6 +1545,79 @@ void syncWarpRequestFromMenu() {
 void enqueue_client_socket_change_area(int32_t areaID, int32_t warpX, int32_t warpZ);
 void flushQueuedChangeAreaOnMainThread();
 
+using MonsterMgr_findByUuid_fn = void* (*)(void* instance, int32_t uuid);
+MonsterMgr_findByUuid_fn orig_MonsterMgr_findMonsterByUuid = nullptr;
+
+static void audit_monster_object_readonly(int32_t selectedSpecies, int32_t scannedUuid) {
+#if defined(__aarch64__)
+    static uint64_t lastAuditMs = 0;
+    static int32_t lastLoggedUuid = 0;
+    static int32_t lastLoggedSpecies = 0;
+    uint64_t now = nowMonotonicMs();
+    if (lastAuditMs > 0 && (now - lastAuditMs) < 1200ULL) return;
+
+    uintptr_t mgrAddr = g_lastMonsterMgrInst.load(std::memory_order_acquire);
+    void* mgrInst = reinterpret_cast<void*>(mgrAddr);
+    uintptr_t validMgr = 0;
+    bool hasMgr = is_valid_ptr(mgrInst, validMgr);
+
+    void* monsterObj = nullptr;
+    const char* srcTag = "none";
+
+    if (hasMgr && orig_MonsterMgr_findMonsterByUuid != nullptr && scannedUuid != 0) {
+        monsterObj = orig_MonsterMgr_findMonsterByUuid(reinterpret_cast<void*>(validMgr), scannedUuid);
+        uintptr_t mAddr = 0;
+        if (is_valid_ptr(monsterObj, mAddr)) {
+            srcTag = "findByUuid";
+        } else {
+            monsterObj = nullptr;
+        }
+    }
+
+    if (monsterObj == nullptr) {
+        uintptr_t pAddr = 0;
+        if (is_valid_ptr(reinterpret_cast<void*>(g_lastPlayerInstance.load(std::memory_order_acquire)), pAddr)) {
+            void* tm = *reinterpret_cast<void* const*>(pAddr + PLAYER_TARGET_MONSTER_OFFSET);
+            uintptr_t mAddr = 0;
+            if (is_valid_ptr(tm, mAddr)) {
+                monsterObj = tm;
+                srcTag = "player+0x70";
+            }
+        }
+    }
+
+    uintptr_t mAddr = 0;
+    if (!is_valid_ptr(monsterObj, mAddr)) return;
+
+    int32_t mUuid = *reinterpret_cast<const int32_t*>(mAddr + MONSTER_UUID_OFFSET);
+    int32_t mSpecies = *reinterpret_cast<const int32_t*>(mAddr + MONSTER_SPECIES_OFFSET);
+    int32_t mHp = *reinterpret_cast<const int32_t*>(mAddr + MONSTER_HP_OFFSET);
+    float nextPos[3] = {0.0f, 0.0f, 0.0f};
+    std::memcpy(nextPos, reinterpret_cast<const void*>(mAddr + MONSTER_NEXT_POS_OFFSET), sizeof(nextPos));
+
+    bool posFinite = std::isfinite(nextPos[0]) && std::isfinite(nextPos[1]) && std::isfinite(nextPos[2]);
+    if (!posFinite) return;
+
+    if (mUuid == lastLoggedUuid && mSpecies == lastLoggedSpecies && (now - lastAuditMs) < 5000ULL) {
+        return;
+    }
+
+    lastAuditMs = now;
+    lastLoggedUuid = mUuid;
+    lastLoggedSpecies = mSpecies;
+
+    LOGI("MONSTER_OBJ_AUDIT src=%s mgr=0x%llx obj=0x%llx selSp=%d scanUUID=%d mUUID=%d mSp=%d mHP=%d nextPos=(%.2f,%.2f,%.2f)",
+         srcTag,
+         static_cast<unsigned long long>(validMgr),
+         static_cast<unsigned long long>(mAddr),
+         selectedSpecies, scannedUuid, mUuid, mSpecies, mHp,
+         nextPos[0], nextPos[1], nextPos[2]);
+#else
+    (void)selectedSpecies;
+    (void)scannedUuid;
+#endif
+}
+
 void syncMenuStateToGame() {
     MenuState snap{};
     {
@@ -1626,6 +1705,10 @@ void syncMenuStateToGame() {
                 }
             }
             pthread_mutex_unlock(&g_mobScanMutex);
+        }
+
+        if (mobUnlocked && hasMobCoords) {
+            audit_monster_object_readonly(pickedSpecies, mobUuid);
         }
 
         float tx = 0.0f, ty = 0.0f, tz = 0.0f, yaw = 0.0f;
@@ -2128,6 +2211,11 @@ void* gameHookThread(void*) {
 
 #if defined(__aarch64__)
     if (base) {
+        orig_MonsterMgr_findMonsterByUuid =
+            reinterpret_cast<MonsterMgr_findByUuid_fn>(base + kRvaMonsterMgrFindByUuid);
+        LOGI("Resolved MonsterManager.findMonsterByUUID va=0x%llx",
+             static_cast<unsigned long long>(base + kRvaMonsterMgrFindByUuid));
+
         int retGetInst = DobbyHook(reinterpret_cast<void*>(base + kRvaPlayerGetInstance),
                                    reinterpret_cast<void*>(hook_Player_get_Instance),
                                    reinterpret_cast<void**>(&orig_Player_get_Instance));
