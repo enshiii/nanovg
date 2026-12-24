@@ -1153,18 +1153,21 @@ void (*orig_UseNativeSkillPrep)(void* instance, int32_t targetUUID, int32_t targ
 void (*orig_setTargetUuid)(void* instance, int32_t uuid) = nullptr;
 
 void hook_Player_skillUse(void* instance, int32_t targetUUID, int32_t targetKind, int32_t skillID, int32_t skillLv) {
+    if (targetKind == 1 && targetUUID != 0) record_uuid_candidate(targetUUID, g_selectedMobSpecies.load(std::memory_order_acquire));
     LOGI("SRC_SKILL_USE inst=%p uuid=%d kind=%d skill=%d lv=%d",
          instance, targetUUID, targetKind, skillID, skillLv);
     if (orig_Player_skillUse) orig_Player_skillUse(instance, targetUUID, targetKind, skillID, skillLv);
 }
 
 void hook_UseNativeSkillPrep(void* instance, int32_t targetUUID, int32_t targetKind, int32_t skillID, int32_t skillLv) {
+    if (targetKind == 1 && targetUUID != 0) record_uuid_candidate(targetUUID, g_selectedMobSpecies.load(std::memory_order_acquire));
     LOGI("SRC_SKILL_PREP inst=%p uuid=%d kind=%d skill=%d lv=%d",
          instance, targetUUID, targetKind, skillID, skillLv);
     if (orig_UseNativeSkillPrep) orig_UseNativeSkillPrep(instance, targetUUID, targetKind, skillID, skillLv);
 }
 
 void hook_setTargetUuid(void* instance, int32_t uuid) {
+    if (uuid != 0) record_uuid_candidate(uuid, g_selectedMobSpecies.load(std::memory_order_acquire));
     LOGI("SRC_SET_TARGET inst=%p uuid=%d", instance, uuid);
     if (orig_setTargetUuid) orig_setTargetUuid(instance, uuid);
 }
@@ -1185,6 +1188,7 @@ void hook_SkillUse(void* instance, int16_t skillID, int8_t skillLv, int32_t targ
     uint64_t now = nowMonotonicMs();
     uint64_t seq = auditSeq.fetch_add(1, std::memory_order_relaxed) + 1;
     uint64_t prevAudit = lastAuditLogMs.load(std::memory_order_relaxed);
+    if (targetKind == 1 && targetUUID != 0) record_uuid_candidate(targetUUID, selectedSp);
     int32_t prevTargetUuid = g_lastSkillTargetUuid.exchange(targetUUID, std::memory_order_acq_rel);
     int8_t prevTargetKind = g_lastSkillTargetKind.exchange(targetKind, std::memory_order_acq_rel);
 
@@ -1628,10 +1632,54 @@ std::atomic<int> g_monsterPullWriteCount{0};
 constexpr int kMaxMonsterPullWritesPerSession = 20;
 constexpr uint64_t kMonsterPullCooldownMs = 1800ULL;
 
+constexpr int kUuidCandidateCap = 32;
+struct UuidCandidateEntry {
+    int32_t uuid;
+    int32_t species;
+    uint64_t lastSeenMs;
+    uint64_t lastPulledMs;
+};
+UuidCandidateEntry g_uuidPool[kUuidCandidateCap]{};
+std::atomic<int> g_uuidPoolWriteIdx{0};
+pthread_mutex_t g_uuidPoolMutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void record_uuid_candidate(int32_t uuid, int32_t species = -1) {
+    if (uuid == 0) return;
+    uint64_t now = nowMonotonicMs();
+    pthread_mutex_lock(&g_uuidPoolMutex);
+    int found = -1;
+    for (int i = 0; i < kUuidCandidateCap; ++i) {
+        if (g_uuidPool[i].uuid == uuid) {
+            found = i;
+            break;
+        }
+    }
+    if (found >= 0) {
+        g_uuidPool[found].lastSeenMs = now;
+        if (species > 0) g_uuidPool[found].species = species;
+    } else {
+        int idx = g_uuidPoolWriteIdx.fetch_add(1, std::memory_order_acq_rel) % kUuidCandidateCap;
+        g_uuidPool[idx] = UuidCandidateEntry{uuid, species, now, 0};
+    }
+    pthread_mutex_unlock(&g_uuidPoolMutex);
+}
+
+static void mark_uuid_candidate_pulled(int32_t uuid, uint64_t nowMs) {
+    if (uuid == 0) return;
+    pthread_mutex_lock(&g_uuidPoolMutex);
+    for (int i = 0; i < kUuidCandidateCap; ++i) {
+        if (g_uuidPool[i].uuid == uuid) {
+            g_uuidPool[i].lastPulledMs = nowMs;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_uuidPoolMutex);
+}
+
 static void maybe_pull_monster_next_pos_readonly_gated(int32_t selectedSpecies, int32_t scannedUuid,
                                                         float tx, float ty, float tz, bool okPos) {
 #if MONSTER_PULL_EXPERIMENT_MODE == 1 && defined(__aarch64__)
-    if (!okPos || scannedUuid == 0 || selectedSpecies <= 0) return;
+    if (!okPos || selectedSpecies <= 0) return;
     if (!std::isfinite(tx) || !std::isfinite(ty) || !std::isfinite(tz)) return;
 
     uint64_t now = nowMonotonicMs();
@@ -1646,32 +1694,57 @@ static void maybe_pull_monster_next_pos_readonly_gated(int32_t selectedSpecies, 
     if (!is_valid_ptr(reinterpret_cast<void*>(mgrAddr), validMgr)) return;
     if (orig_MonsterMgr_findMonsterByUuid == nullptr) return;
 
-    void* monsterObj = orig_MonsterMgr_findMonsterByUuid(reinterpret_cast<void*>(validMgr), scannedUuid);
-    uintptr_t mAddr = 0;
-    if (!is_valid_ptr(monsterObj, mAddr)) return;
+    int32_t candidates[kUuidCandidateCap + 2]{};
+    int candCount = 0;
+    if (scannedUuid != 0) candidates[candCount++] = scannedUuid;
 
-    int32_t mUuid = *reinterpret_cast<const int32_t*>(mAddr + MONSTER_UUID_OFFSET);
-    int32_t mSpecies = *reinterpret_cast<const int32_t*>(mAddr + MONSTER_SPECIES_OFFSET);
-    int32_t mHp = *reinterpret_cast<const int32_t*>(mAddr + MONSTER_HP_OFFSET);
-    if (mUuid != scannedUuid || mSpecies != selectedSpecies || mHp <= 0) return;
+    pthread_mutex_lock(&g_uuidPoolMutex);
+    int startIdx = g_uuidPoolWriteIdx.load(std::memory_order_acquire) % kUuidCandidateCap;
+    for (int offset = 0; offset < kUuidCandidateCap; ++offset) {
+        int i = (startIdx + offset) % kUuidCandidateCap;
+        int32_t u = g_uuidPool[i].uuid;
+        if (u == 0) continue;
+        if (g_uuidPool[i].lastPulledMs > 0 && (now - g_uuidPool[i].lastPulledMs) < 3500ULL) continue;
+        bool dup = false;
+        for (int k = 0; k < candCount; ++k) {
+            if (candidates[k] == u) { dup = true; break; }
+        }
+        if (!dup && candCount < (kUuidCandidateCap + 2)) {
+            candidates[candCount++] = u;
+        }
+    }
+    pthread_mutex_unlock(&g_uuidPoolMutex);
 
-    float beforePos[3] = {0.0f, 0.0f, 0.0f};
-    std::memcpy(beforePos, reinterpret_cast<const void*>(mAddr + MONSTER_NEXT_POS_OFFSET), sizeof(beforePos));
-    if (!std::isfinite(beforePos[0]) || !std::isfinite(beforePos[1]) || !std::isfinite(beforePos[2])) return;
+    for (int c = 0; c < candCount; ++c) {
+        int32_t candUuid = candidates[c];
+        void* monsterObj = orig_MonsterMgr_findMonsterByUuid(reinterpret_cast<void*>(validMgr), candUuid);
+        uintptr_t mAddr = 0;
+        if (!is_valid_ptr(monsterObj, mAddr)) continue;
 
-    // Jaga Y asli monster agar tidak jatuh/nyangkut di tanah
-    float targetPos[3] = {tx, beforePos[1], tz};
-    std::memcpy(reinterpret_cast<void*>(mAddr + MONSTER_NEXT_POS_OFFSET), targetPos, sizeof(targetPos));
+        int32_t mUuid = *reinterpret_cast<const int32_t*>(mAddr + MONSTER_UUID_OFFSET);
+        int32_t mSpecies = *reinterpret_cast<const int32_t*>(mAddr + MONSTER_SPECIES_OFFSET);
+        int32_t mHp = *reinterpret_cast<const int32_t*>(mAddr + MONSTER_HP_OFFSET);
+        if (mUuid == 0 || mUuid != candUuid || mSpecies != selectedSpecies || mHp <= 0) continue;
 
-    int nextUsed = g_monsterPullWriteCount.fetch_add(1, std::memory_order_acq_rel) + 1;
-    g_lastMonsterPullMs.store(now, std::memory_order_release);
+        float beforePos[3] = {0.0f, 0.0f, 0.0f};
+        std::memcpy(beforePos, reinterpret_cast<const void*>(mAddr + MONSTER_NEXT_POS_OFFSET), sizeof(beforePos));
+        if (!std::isfinite(beforePos[0]) || !std::isfinite(beforePos[1]) || !std::isfinite(beforePos[2])) continue;
 
-    LOGI("MONSTER_PULL_WRITE #%d/%d obj=0x%llx sp=%d uuid=%d hp=%d before=(%.2f,%.2f,%.2f) -> after=(%.2f,%.2f,%.2f)",
-         nextUsed, kMaxMonsterPullWritesPerSession,
-         static_cast<unsigned long long>(mAddr),
-         mSpecies, mUuid, mHp,
-         beforePos[0], beforePos[1], beforePos[2],
-         targetPos[0], targetPos[1], targetPos[2]);
+        float targetPos[3] = {tx, beforePos[1], tz};
+        std::memcpy(reinterpret_cast<void*>(mAddr + MONSTER_NEXT_POS_OFFSET), targetPos, sizeof(targetPos));
+
+        mark_uuid_candidate_pulled(candUuid, now);
+        int nextUsed = g_monsterPullWriteCount.fetch_add(1, std::memory_order_acq_rel) + 1;
+        g_lastMonsterPullMs.store(now, std::memory_order_release);
+
+        LOGI("MONSTER_PULL_WRITE #%d/%d src=pool[%d/%d] obj=0x%llx sp=%d uuid=%d hp=%d before=(%.2f,%.2f,%.2f) -> after=(%.2f,%.2f,%.2f)",
+             nextUsed, kMaxMonsterPullWritesPerSession, c, candCount,
+             static_cast<unsigned long long>(mAddr),
+             mSpecies, mUuid, mHp,
+             beforePos[0], beforePos[1], beforePos[2],
+             targetPos[0], targetPos[1], targetPos[2]);
+        break;
+    }
 #else
     (void)selectedSpecies;
     (void)scannedUuid;
@@ -1791,7 +1864,7 @@ void syncMenuStateToGame() {
         bool shouldLogProbe = false;
         if (mobUnlocked) {
             okPos = compute_two_step_front_pos(tx, ty, tz, yaw, kTwoStepDistanceUnits);
-            if (hasMobCoords) {
+            if (pickedSpecies > 0) {
                 maybe_pull_monster_next_pos_readonly_gated(pickedSpecies, mobUuid, tx, ty, tz, okPos);
             }
             static int32_t lastCalibArea = -1;
