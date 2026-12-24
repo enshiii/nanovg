@@ -50,6 +50,11 @@
 #define SKILL_UUID_EXPERIMENT_MODE 0
 #endif
 
+// 0 = audit only, 1 = throttled/gated write m_nextPosition (0x14C) ke depan karakter
+#ifndef MONSTER_PULL_EXPERIMENT_MODE
+#define MONSTER_PULL_EXPERIMENT_MODE 1
+#endif
+
 namespace {
 constexpr const char* kTargetLibName = "libil2cpp.so";
 
@@ -1618,6 +1623,65 @@ static void audit_monster_object_readonly(int32_t selectedSpecies, int32_t scann
 #endif
 }
 
+std::atomic<uint64_t> g_lastMonsterPullMs{0};
+std::atomic<int> g_monsterPullWriteCount{0};
+constexpr int kMaxMonsterPullWritesPerSession = 20;
+constexpr uint64_t kMonsterPullCooldownMs = 1800ULL;
+
+static void maybe_pull_monster_next_pos_readonly_gated(int32_t selectedSpecies, int32_t scannedUuid,
+                                                        float tx, float ty, float tz, bool okPos) {
+#if MONSTER_PULL_EXPERIMENT_MODE == 1 && defined(__aarch64__)
+    if (!okPos || scannedUuid == 0 || selectedSpecies <= 0) return;
+    if (!std::isfinite(tx) || !std::isfinite(ty) || !std::isfinite(tz)) return;
+
+    uint64_t now = nowMonotonicMs();
+    uint64_t lastPull = g_lastMonsterPullMs.load(std::memory_order_acquire);
+    if (lastPull > 0 && (now - lastPull) < kMonsterPullCooldownMs) return;
+
+    int used = g_monsterPullWriteCount.load(std::memory_order_acquire);
+    if (used >= kMaxMonsterPullWritesPerSession) return;
+
+    uintptr_t mgrAddr = g_lastMonsterMgrInst.load(std::memory_order_acquire);
+    uintptr_t validMgr = 0;
+    if (!is_valid_ptr(reinterpret_cast<void*>(mgrAddr), validMgr)) return;
+    if (orig_MonsterMgr_findMonsterByUuid == nullptr) return;
+
+    void* monsterObj = orig_MonsterMgr_findMonsterByUuid(reinterpret_cast<void*>(validMgr), scannedUuid);
+    uintptr_t mAddr = 0;
+    if (!is_valid_ptr(monsterObj, mAddr)) return;
+
+    int32_t mUuid = *reinterpret_cast<const int32_t*>(mAddr + MONSTER_UUID_OFFSET);
+    int32_t mSpecies = *reinterpret_cast<const int32_t*>(mAddr + MONSTER_SPECIES_OFFSET);
+    int32_t mHp = *reinterpret_cast<const int32_t*>(mAddr + MONSTER_HP_OFFSET);
+    if (mUuid != scannedUuid || mSpecies != selectedSpecies || mHp <= 0) return;
+
+    float beforePos[3] = {0.0f, 0.0f, 0.0f};
+    std::memcpy(beforePos, reinterpret_cast<const void*>(mAddr + MONSTER_NEXT_POS_OFFSET), sizeof(beforePos));
+    if (!std::isfinite(beforePos[0]) || !std::isfinite(beforePos[1]) || !std::isfinite(beforePos[2])) return;
+
+    // Jaga Y asli monster agar tidak jatuh/nyangkut di tanah
+    float targetPos[3] = {tx, beforePos[1], tz};
+    std::memcpy(reinterpret_cast<void*>(mAddr + MONSTER_NEXT_POS_OFFSET), targetPos, sizeof(targetPos));
+
+    int nextUsed = g_monsterPullWriteCount.fetch_add(1, std::memory_order_acq_rel) + 1;
+    g_lastMonsterPullMs.store(now, std::memory_order_release);
+
+    LOGI("MONSTER_PULL_WRITE #%d/%d obj=0x%llx sp=%d uuid=%d hp=%d before=(%.2f,%.2f,%.2f) -> after=(%.2f,%.2f,%.2f)",
+         nextUsed, kMaxMonsterPullWritesPerSession,
+         static_cast<unsigned long long>(mAddr),
+         mSpecies, mUuid, mHp,
+         beforePos[0], beforePos[1], beforePos[2],
+         targetPos[0], targetPos[1], targetPos[2]);
+#else
+    (void)selectedSpecies;
+    (void)scannedUuid;
+    (void)tx;
+    (void)ty;
+    (void)tz;
+    (void)okPos;
+#endif
+}
+
 void syncMenuStateToGame() {
     MenuState snap{};
     {
@@ -1727,6 +1791,9 @@ void syncMenuStateToGame() {
         bool shouldLogProbe = false;
         if (mobUnlocked) {
             okPos = compute_two_step_front_pos(tx, ty, tz, yaw, kTwoStepDistanceUnits);
+            if (hasMobCoords) {
+                maybe_pull_monster_next_pos_readonly_gated(pickedSpecies, mobUuid, tx, ty, tz, okPos);
+            }
             static int32_t lastCalibArea = -1;
             static int32_t lastCalibSpecies = -1;
             int32_t curAreaCalib = g_lastAreaMgrId.load(std::memory_order_acquire);
