@@ -1761,8 +1761,8 @@ static void audit_monster_object_readonly(int32_t selectedSpecies, int32_t scann
 
 std::atomic<uint64_t> g_lastMonsterPullMs{0};
 std::atomic<int> g_monsterPullWriteCount{0};
-constexpr int kMaxMonsterPullWritesPerSession = 20;
-constexpr uint64_t kMonsterPullCooldownMs = 1800ULL;
+constexpr int kMaxMonsterPullWritesPerSession = 100;
+constexpr uint64_t kMonsterPullCooldownMs = 350ULL;
 
 constexpr int kUuidCandidateCap = 32;
 struct UuidCandidateEntry {
@@ -1862,8 +1862,11 @@ static void maybe_pull_monster_next_pos_readonly_gated(int32_t selectedSpecies, 
         std::memcpy(beforePos, reinterpret_cast<const void*>(mAddr + MONSTER_NEXT_POS_OFFSET), sizeof(beforePos));
         if (!std::isfinite(beforePos[0]) || !std::isfinite(beforePos[1]) || !std::isfinite(beforePos[2])) continue;
 
-        float targetPos[3] = {tx, beforePos[1], tz};
+        float targetPos[3] = {tx, ty, tz};
         std::memcpy(reinterpret_cast<void*>(mAddr + MONSTER_NEXT_POS_OFFSET), targetPos, sizeof(targetPos));
+        if (orig_MonsterMgr_updateMonsterPos != nullptr) {
+            orig_MonsterMgr_updateMonsterPos(reinterpret_cast<void*>(validMgr), monsterObj, tx, ty, tz);
+        }
 
         mark_uuid_candidate_pulled(candUuid, now);
         int nextUsed = g_monsterPullWriteCount.fetch_add(1, std::memory_order_acq_rel) + 1;
@@ -1999,7 +2002,7 @@ void syncMenuStateToGame() {
 
         bool shouldLogProbe = false;
         if (mobUnlocked) {
-            okPos = compute_two_step_front_pos(tx, ty, tz, yaw, kTwoStepDistanceUnits);
+            okPos = compute_two_step_front_pos(tx, ty, tz, yaw, 1.2f);
             if (pickedSpecies > 0) {
                 maybe_pull_monster_next_pos_readonly_gated(pickedSpecies, mobUuid, tx, ty, tz, okPos);
             }
