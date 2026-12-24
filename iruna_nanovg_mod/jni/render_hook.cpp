@@ -167,6 +167,8 @@ bool g_inited = false;
 MenuState g_menu;
 pthread_mutex_t g_menuMutex = PTHREAD_MUTEX_INITIALIZER;
 std::atomic<bool> g_loggedIn{false};
+std::atomic<bool> g_monsterPullEnabled{false};
+
 
 std::atomic<int> g_lastSeenWarpId{-1};
 std::atomic<int> g_pendingWarpId{-1};
@@ -1681,6 +1683,7 @@ int hook_Player_getDelayBarDraw(void* instance) {
 }
 
 void syncWarpRequestFromMenu() {
+    g_monsterPullEnabled.store(g_menu.monsterPullEnabled, std::memory_order_release);
     int currentWarp = -1;
     bool loggedIn = false;
     {
@@ -2593,6 +2596,9 @@ static AuditSlot g_slots[] = {
     {"CalcSkillRange", kRvaAudit_CalcSkillRange},
     {"BattleLogAddDealDmg", kRvaAudit_BattleLogAddDealDmg},
     {"ExecuteSkillInRange",   0x233F648},
+    {"TxSkillUse",            0x221A1E4},
+    {"PlayerSkillUse",        0x22DF714},
+    {"CheckSkillUseableMsg",  0x234211C},
 };
 
 template <size_t Idx>

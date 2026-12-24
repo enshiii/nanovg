@@ -355,6 +355,7 @@ void initDefaultMenu(MenuState& state) {
     state.multiAttack = 1;
     state.multiSkill = 1;
     state.bossLoop = false;
+    state.monsterPullEnabled = false;
     state.howManyMonsterInBoss = 1;
     state.mobScannerEnabled = true;
     state.detectedMobCount = 0;
@@ -521,8 +522,14 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
                 }
             }
 
-            // Baris 7: Safe Probe 2-Step toggle / trigger
-            float rProbe = p.startY + 7 * (p.rowH + p.rowGap);
+            // Baris 7: Dedicated Monster Pull toggle (default OFF; picking ID alone does NOT pull)
+            float rPull = p.startY + 7 * (p.rowH + p.rowGap);
+            if (hitRectPad(x, y, p.contentX, rPull, p.contentW, p.rowH, rowPad)) {
+                state.monsterPullEnabled = !state.monsterPullEnabled;
+            }
+
+            // Baris 8: Safe Probe 2-Step toggle / trigger
+            float rProbe = p.startY + 8 * (p.rowH + p.rowGap);
             if (hitRectPad(x, y, p.contentX, rProbe, p.contentW, p.rowH, rowPad)) {
                 state.mobProbeEnabled = !state.mobProbeEnabled;
                 if (state.mobProbeEnabled) {
@@ -717,7 +724,18 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
         drawText(vg, font, p.contentX + halfW + 10.0f + halfW * 0.5f, rScan + p.rowH * 0.5f + 1.0f, 12.5f,
                  nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, pickTxt);
 
-        float rProbe = p.startY + 7 * (p.rowH + p.rowGap);
+        float rPull = p.startY + 7 * (p.rowH + p.rowGap);
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, p.contentX, rPull, p.contentW, p.rowH, 6.0f);
+        nvgFillColor(vg, state.monsterPullEnabled ? nvgRGBA(24, 158, 92, 235) : nvgRGBA(36, 42, 54, 220));
+        nvgFill(vg);
+        drawText(vg, font, p.contentX + 14.0f, rPull + p.rowH * 0.5f + 1.0f, 14.0f,
+                 nvgRGBA(255, 255, 255, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "Monster Pull (Manual)");
+        drawText(vg, font, p.contentX + p.contentW - 14.0f, rPull + p.rowH * 0.5f + 1.0f, 13.0f,
+                 state.monsterPullEnabled ? nvgRGBA(140, 245, 180, 255) : nvgRGBA(190, 200, 215, 255),
+                 NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE, state.monsterPullEnabled ? "ON" : "OFF");
+
+        float rProbe = p.startY + 8 * (p.rowH + p.rowGap);
         nvgBeginPath(vg);
         nvgRoundedRect(vg, p.contentX, rProbe, p.contentW, p.rowH, 6.0f);
         nvgFillColor(vg, state.mobProbeEnabled ? nvgRGBA(214, 142, 34, 240) : nvgRGBA(36, 42, 54, 220));
