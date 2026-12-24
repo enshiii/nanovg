@@ -887,7 +887,7 @@ static void record_detected_mob(int32_t uuid, int32_t species, int32_t intx, int
             char lbl[48]{};
             int32_t lv = (orig_Monster_getLv != nullptr) ? orig_Monster_getLv(mObj) : 0;
             build_monster_label(mObj, species, lv, lbl, sizeof(lbl));
-            if (lbl[0] != '') {
+            if (lbl[0] != '\0') {
                 pthread_mutex_lock(&g_mobScanMutex);
                 int nCur = g_detectedMobCount.load(std::memory_order_acquire);
                 for (int i = 0; i < nCur; ++i) {
@@ -1748,7 +1748,7 @@ static void audit_monster_object_readonly(int32_t selectedSpecies, int32_t scann
     char mLabel[48]{};
     int32_t mLv = (orig_Monster_getLv != nullptr) ? orig_Monster_getLv(monsterObj) : 0;
     build_monster_label(monsterObj, mSpecies, mLv, mLabel, sizeof(mLabel));
-    if (mLabel[0] != '') {
+    if (mLabel[0] != '\0') {
         pthread_mutex_lock(&g_mobScanMutex);
         int nCur = g_detectedMobCount.load(std::memory_order_acquire);
         for (int i = 0; i < nCur; ++i) {
@@ -1967,7 +1967,7 @@ void syncMenuStateToGame() {
             copyN = cnt < 8 ? cnt : 8;
             for (int i = 0; i < copyN; ++i) {
                 localSpecies[i] = g_detectedMobs[i].species;
-                if (g_detectedMobs[i].label[0] != '') {
+                if (g_detectedMobs[i].label[0] != '\0') {
                     std::snprintf(localLabels[i], sizeof(localLabels[i]), "%s", g_detectedMobs[i].label);
                 } else {
                     std::snprintf(localLabels[i], sizeof(localLabels[i]), "ID:%d", localSpecies[i]);
@@ -2073,7 +2073,7 @@ void syncMenuStateToGame() {
                 if (i < copyN) {
                     std::snprintf(g_menu.detectedMobLabels[i], sizeof(g_menu.detectedMobLabels[i]), "%s", localLabels[i]);
                 } else {
-                    g_menu.detectedMobLabels[i][0] = '';
+                    g_menu.detectedMobLabels[i][0] = '\0';
                 }
             }
             g_menu.selectedMobIdx = (copyN > 0) ? idx : 0;
