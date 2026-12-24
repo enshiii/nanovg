@@ -2592,6 +2592,8 @@ static AuditSlot g_slots[] = {
     {"ShowSkillFailedLog", kRvaAudit_ShowSkillFailedLog},
     {"CalcSkillRange", kRvaAudit_CalcSkillRange},
     {"BattleLogAddDealDmg", kRvaAudit_BattleLogAddDealDmg},
+    {"ResolveMonsterTarget",  0x233FCE0},
+    {"ExecuteSkillInRange",   0x233F648},
 };
 
 template <size_t Idx>
@@ -2602,9 +2604,24 @@ static void audit_entry(void* a0, void* a1, void* a2, void* a3) {
     int64_t prev = s.last_ms.load(std::memory_order_relaxed);
     if (n <= 5 || (t - prev) >= 500) {
         s.last_ms.store(t, std::memory_order_relaxed);
-        __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
-            "[%s #%llu] a0=%p a1=%p a2=%p a3=%p",
-            s.tag, (unsigned long long)n, a0, a1, a2, a3);
+        uintptr_t a3_val = 0;
+        int has_a3_val = 0;
+        if (Idx == 4 && a3 != nullptr) {
+            uintptr_t addr = reinterpret_cast<uintptr_t>(a3);
+            if ((addr & 0x3) == 0 && addr > 0x10000) {
+                a3_val = static_cast<uintptr_t>(*reinterpret_cast<int32_t*>(a3));
+                has_a3_val = 1;
+            }
+        }
+        if (has_a3_val) {
+            __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
+                "[%s #%llu] a0=%p a1=%p a2=%p a3=%p *a3=%d",
+                s.tag, (unsigned long long)n, a0, a1, a2, a3, static_cast<int32_t>(a3_val));
+        } else {
+            __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
+                "[%s #%llu] a0=%p a1=%p a2=%p a3=%p",
+                s.tag, (unsigned long long)n, a0, a1, a2, a3);
+        }
     }
     using Fn = void(*)(void*, void*, void*, void*);
     if (s.orig) {
