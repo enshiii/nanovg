@@ -1149,7 +1149,7 @@ void hook_MonsterToAttack(void* instance, int monsterID, int skillID) {
 }
 
 void (*orig_Player_skillUse)(void* instance, int32_t targetUUID, int32_t targetKind, int32_t skillID, int32_t skillLv) = nullptr;
-static void record_uuid_candidate(int32_t uuid, int32_t species = -1);
+static void record_uuid_candidate(int32_t uuid, int32_t species);
 static void mark_uuid_candidate_pulled(int32_t uuid, uint64_t nowMs);
 
 void (*orig_UseNativeSkillPrep)(void* instance, int32_t targetUUID, int32_t targetKind, int32_t skillID, int32_t skillLv) = nullptr;
