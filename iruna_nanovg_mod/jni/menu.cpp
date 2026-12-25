@@ -64,7 +64,7 @@ PanelLayout calcLayout(const MenuState& state) {
                             ? state.uiScale
                             : 1.0f;
     const float baseW = (std::isfinite(state.panelW) && state.panelW >= 240.0f) ? state.panelW : 540.0f;
-    const float baseH = (std::isfinite(state.panelH) && state.panelH >= 240.0f) ? state.panelH : 685.0f;
+    const float baseH = (std::isfinite(state.panelH) && state.panelH >= 240.0f) ? state.panelH : 620.0f;
     PanelLayout p{};
     p.x = std::isfinite(state.panelX) ? state.panelX : 240.0f;
     p.y = std::isfinite(state.panelY) ? state.panelY : 80.0f;
@@ -129,6 +129,12 @@ void applySliderValue(MenuState& state, int sliderId, float touchX, float tx, fl
         state.uiScale = 0.80f + t * 0.45f;
     } else if (sliderId == 5) {
         state.howManyMonsterInBoss = 1 + static_cast<int>(t * 9.0f + 0.5f);
+    } else if (sliderId == 6) {
+        state.skillDelay = t;
+    } else if (sliderId == 7) {
+        state.itemDelay = t;
+    } else if (sliderId == 8) {
+        state.noCastTime = t;
     }
 }
 
@@ -247,23 +253,7 @@ void drawLoginView(NVGcontext* vg, const PanelLayout& p, const MenuState& state,
              state.authChecking ? "CHECKING..." : "LOGIN");
 }
 
-void formatSelectedMobLabel(const MenuState& state, char* out, size_t outLen) {
-    if (!out || outLen == 0) return;
-    int cnt = std::min(state.detectedMobCount, 8);
-    int idx = state.selectedMobIdx;
-    if (cnt > 0 && idx >= 0 && idx < cnt && state.detectedMobLabels[idx][0] != '\0') {
-        std::snprintf(out, outLen, "%s (%d/%d)", state.detectedMobLabels[idx], idx + 1, cnt);
-        return;
-    }
-    if (state.selectedMobSpecies > 0) {
-        std::snprintf(out, outLen, "Mob #%d (%d/%d)",
-                      static_cast<int>(state.selectedMobSpecies),
-                      idx + 1,
-                      std::max(1, cnt));
-        return;
-    }
-    std::snprintf(out, outLen, "Mob: None (%d)", state.detectedMobCount);
-}
+
 } // namespace
 
 void setMenuKeyInput(MenuState& state, const char* key) {
@@ -341,9 +331,9 @@ void initDefaultMenu(MenuState& state) {
     std::snprintf(state.authStatus, sizeof(state.authStatus), "Masukkan key untuk masuk");
     state.authError = false;
 
-    state.skillDelay = false;
-    state.itemDelay = false;
-    state.noCastTime = false;
+    state.skillDelay = 1.0f;
+    state.itemDelay = 1.0f;
+    state.noCastTime = 1.0f;
     state.walkthrough = false;
     state.noSkillMotion = false;
     state.movementSpeed = 1.0f;
@@ -355,31 +345,14 @@ void initDefaultMenu(MenuState& state) {
     state.multiAttack = 1;
     state.multiSkill = 1;
     state.bossLoop = false;
-    state.monsterPullEnabled = false;
     state.howManyMonsterInBoss = 1;
-    state.mobScannerEnabled = true;
-    state.detectedMobCount = 0;
-    for (int i = 0; i < 8; ++i) {
-        state.detectedMobSpecies[i] = 0;
-        state.detectedMobLabels[i][0] = '\0';
-    }
-    state.selectedMobIdx = 0;
-    state.selectedMobSpecies = -1;
-    state.mobProbeEnabled = false;
-    state.mobProbeSeq = 0;
-    state.mobTwoStepX = 0.0f;
-    state.mobTwoStepY = 0.0f;
-    state.mobTwoStepZ = 0.0f;
-    state.mobTwoStepYaw = 0.0f;
-    state.mobTwoStepValid = false;
-    std::snprintf(state.mobProbeStatus, sizeof(state.mobProbeStatus), "Probe Idle");
     state.menuAlpha = 0.92f;
     state.uiScale = 1.0f;
 
     state.panelX = 240.0f;
     state.panelY = 80.0f;
     state.panelW = 540.0f;
-    state.panelH = 685.0f;
+    state.panelH = 620.0f;
 
     state.hideBtnX = 60.0f;
     state.hideBtnY = 140.0f;
@@ -464,9 +437,13 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
                 float ry = p.startY + i * (p.rowH + p.rowGap);
                 if (!hitRectPad(x, y, p.contentX, ry, p.contentW, p.rowH, rowPad)) continue;
 
-                if (i == 0) state.skillDelay = !state.skillDelay;
-                else if (i == 1) state.itemDelay = !state.itemDelay;
-                else if (i == 2) state.noCastTime = !state.noCastTime;
+                if (i == 0 || i == 1 || i == 2) {
+                    float tx, ty, tw, th;
+                    getSliderTrack(p, ry, tx, ty, tw, th);
+                    int sId = (i == 0) ? 6 : (i == 1 ? 7 : 8);
+                    state.activeSlider = sId;
+                    applySliderValue(state, sId, x, tx, tw);
+                }
                 else if (i == 3) state.walkthrough = !state.walkthrough;
                 else if (i == 4) state.noSkillMotion = !state.noSkillMotion;
                 else if (i == 5) {
@@ -506,42 +483,6 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
                 break;
             }
 
-            // Baris 6: Mob Scanner toggle + Next Monster selector
-            float rScan = p.startY + 6 * (p.rowH + p.rowGap);
-            float halfW = (p.contentW - 10.0f) * 0.5f;
-            if (hitRectPad(x, y, p.contentX, rScan, halfW, p.rowH, rowPad)) {
-                state.mobScannerEnabled = !state.mobScannerEnabled;
-            } else if (hitRectPad(x, y, p.contentX + halfW + 10.0f, rScan, halfW, p.rowH, rowPad)) {
-                int cnt = std::min(state.detectedMobCount, 8);
-                if (cnt > 0) {
-                    state.selectedMobIdx = (state.selectedMobIdx + 1) % cnt;
-                    state.selectedMobSpecies = state.detectedMobSpecies[state.selectedMobIdx];
-                } else {
-                    state.selectedMobIdx = 0;
-                    state.selectedMobSpecies = -1;
-                }
-            }
-
-            // Baris 7: Dedicated Monster Pull toggle (default OFF; picking ID alone does NOT pull)
-            float rPull = p.startY + 7 * (p.rowH + p.rowGap);
-            if (hitRectPad(x, y, p.contentX, rPull, p.contentW, p.rowH, rowPad)) {
-                state.monsterPullEnabled = !state.monsterPullEnabled;
-            }
-
-            // Baris 8: Safe Probe 2-Step toggle / trigger
-            float rProbe = p.startY + 8 * (p.rowH + p.rowGap);
-            if (hitRectPad(x, y, p.contentX, rProbe, p.contentW, p.rowH, rowPad)) {
-                state.mobProbeEnabled = !state.mobProbeEnabled;
-                if (state.mobProbeEnabled) {
-                    state.mobProbeSeq += 1;
-                    char lbl[48]{};
-                    formatSelectedMobLabel(state, lbl, sizeof(lbl));
-                    std::snprintf(state.mobProbeStatus, sizeof(state.mobProbeStatus),
-                                  "Probe ON (%s)", lbl);
-                } else {
-                    std::snprintf(state.mobProbeStatus, sizeof(state.mobProbeStatus), "Probe OFF");
-                }
-            }
         }
     } else if (action == 2) { // MOVE
         if (state.dragTarget == 1) {
@@ -562,6 +503,9 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
             else if (state.activeSlider == 3) rowY = p.startY + 2 * (p.rowH + p.rowGap);
             else if (state.activeSlider == 4) rowY = p.startY + 3 * (p.rowH + p.rowGap);
             else if (state.activeSlider == 5) rowY = p.startY + 5 * (p.rowH + p.rowGap);
+            else if (state.activeSlider == 6) rowY = p.startY + 0 * (p.rowH + p.rowGap);
+            else if (state.activeSlider == 7) rowY = p.startY + 1 * (p.rowH + p.rowGap);
+            else if (state.activeSlider == 8) rowY = p.startY + 2 * (p.rowH + p.rowGap);
 
             float tx, ty, tw, th;
             getSliderTrack(p, rowY, tx, ty, tw, th);
@@ -646,9 +590,17 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
     }
 
     if (state.activeTab == 0) {
-        drawToggleRow(vg, p, 0, "Skill Delay", state.skillDelay, font);
-        drawToggleRow(vg, p, 1, "Item Delay", state.itemDelay, font);
-        drawToggleRow(vg, p, 2, "No Cast Time", state.noCastTime, font);
+        char sdTxt[32], idTxt[32], ctTxt[32];
+        if (state.skillDelay <= 0.001f) std::snprintf(sdTxt, sizeof(sdTxt), "0.00 (OFF / No Delay)");
+        else std::snprintf(sdTxt, sizeof(sdTxt), "%.2f (%.0f%%)", state.skillDelay, state.skillDelay * 100.0f);
+        if (state.itemDelay <= 0.001f) std::snprintf(idTxt, sizeof(idTxt), "0.00 (OFF / No Delay)");
+        else std::snprintf(idTxt, sizeof(idTxt), "%.2f (%.0f%%)", state.itemDelay, state.itemDelay * 100.0f);
+        if (state.noCastTime <= 0.001f) std::snprintf(ctTxt, sizeof(ctTxt), "0.00 (OFF / No Cast)");
+        else std::snprintf(ctTxt, sizeof(ctTxt), "%.2f (%.0f%%)", state.noCastTime, state.noCastTime * 100.0f);
+
+        drawSliderRow(vg, p, 0, "Skill Delay", sdTxt, state.skillDelay, font);
+        drawSliderRow(vg, p, 1, "Item Delay", idTxt, state.itemDelay, font);
+        drawSliderRow(vg, p, 2, "No Cast Time", ctTxt, state.noCastTime, font);
         drawToggleRow(vg, p, 3, "Walkthrough", state.walkthrough, font);
         drawToggleRow(vg, p, 4, "No Skill Motion", state.noSkillMotion, font);
 
@@ -704,51 +656,6 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
         drawToggleRow(vg, p, 4, "Boss Loop", state.bossLoop, font);
         drawSliderRow(vg, p, 5, "How Many Monster In Boss", mobTxt, (state.howManyMonsterInBoss - 1) / 9.0f, font);
 
-        float rScan = p.startY + 6 * (p.rowH + p.rowGap);
-        float halfW = (p.contentW - 10.0f) * 0.5f;
-
-        nvgBeginPath(vg);
-        nvgRoundedRect(vg, p.contentX, rScan, halfW, p.rowH, 6.0f);
-        nvgFillColor(vg, state.mobScannerEnabled ? nvgRGBA(24, 158, 92, 235) : nvgRGBA(52, 60, 74, 235));
-        nvgFill(vg);
-        drawText(vg, font, p.contentX + halfW * 0.5f, rScan + p.rowH * 0.5f + 1.0f, 13.0f,
-                 nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE,
-                 state.mobScannerEnabled ? "Mob Scan: ON" : "Mob Scan: OFF");
-
-        char pickTxt[64];
-        formatSelectedMobLabel(state, pickTxt, sizeof(pickTxt));
-        nvgBeginPath(vg);
-        nvgRoundedRect(vg, p.contentX + halfW + 10.0f, rScan, halfW, p.rowH, 6.0f);
-        nvgFillColor(vg, nvgRGBA(44, 126, 238, 235));
-        nvgFill(vg);
-        drawText(vg, font, p.contentX + halfW + 10.0f + halfW * 0.5f, rScan + p.rowH * 0.5f + 1.0f, 12.5f,
-                 nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, pickTxt);
-
-        float rPull = p.startY + 7 * (p.rowH + p.rowGap);
-        nvgBeginPath(vg);
-        nvgRoundedRect(vg, p.contentX, rPull, p.contentW, p.rowH, 6.0f);
-        nvgFillColor(vg, state.monsterPullEnabled ? nvgRGBA(24, 158, 92, 235) : nvgRGBA(36, 42, 54, 220));
-        nvgFill(vg);
-        drawText(vg, font, p.contentX + 14.0f, rPull + p.rowH * 0.5f + 1.0f, 14.0f,
-                 nvgRGBA(255, 255, 255, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "Monster Pull (Manual)");
-        drawText(vg, font, p.contentX + p.contentW - 14.0f, rPull + p.rowH * 0.5f + 1.0f, 13.0f,
-                 state.monsterPullEnabled ? nvgRGBA(140, 245, 180, 255) : nvgRGBA(190, 200, 215, 255),
-                 NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE, state.monsterPullEnabled ? "ON" : "OFF");
-
-        float rProbe = p.startY + 8 * (p.rowH + p.rowGap);
-        nvgBeginPath(vg);
-        nvgRoundedRect(vg, p.contentX, rProbe, p.contentW, p.rowH, 6.0f);
-        nvgFillColor(vg, state.mobProbeEnabled ? nvgRGBA(214, 142, 34, 240) : nvgRGBA(36, 42, 54, 220));
-        nvgFill(vg);
-        char probeLbl[96];
-        if (state.mobTwoStepValid) {
-            std::snprintf(probeLbl, sizeof(probeLbl), "%s | 2Step(%.1f,%.1f)",
-                          state.mobProbeStatus, state.mobTwoStepX, state.mobTwoStepZ);
-        } else {
-            std::snprintf(probeLbl, sizeof(probeLbl), "%s | 2Step(n/a)", state.mobProbeStatus);
-        }
-        drawText(vg, font, p.contentX + 14.0f, rProbe + p.rowH * 0.5f + 1.0f, 13.0f,
-                 nvgRGBA(255, 255, 255, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, probeLbl);
     } else {
         char expTxt[96];
         formatExpiryText(state.authExpiresAtMs, expTxt, sizeof(expTxt));

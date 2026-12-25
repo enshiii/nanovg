@@ -20,13 +20,13 @@ struct MenuState {
     char authStatus[96] = "Masukkan key untuk masuk";
     bool authError = false;
 
-    // 1. Main
-    bool skillDelay = false;
-    bool itemDelay = false;
-    bool noCastTime = false;
+    // 1. Main (Delay sliders: default 1.0f = normal, 0.0f = no delay / disabled)
+    float skillDelay = 1.0f;    // 0.0f - 1.0f (0.0 = no delay, 1.0 = normal)
+    float itemDelay = 1.0f;     // 0.0f - 1.0f (0.0 = no delay, 1.0 = normal)
+    float noCastTime = 1.0f;    // 0.0f - 1.0f (0.0 = no cast time, 1.0 = normal)
     bool walkthrough = false;
     bool noSkillMotion = false;
-    float movementSpeed = 1.0f; // 0.0f - 10.0f
+    float movementSpeed = 1.0f; // 1.0f - 10.0f
 
     // 2. Warp
     int selectedWarp = 0; // 0: Wind Ark, 1: Wind Ark Boss
@@ -37,22 +37,7 @@ struct MenuState {
     int multiAttack = 1; // 1 - 10
     int multiSkill = 1;  // 1 - 5 (clamped in hook)
     bool bossLoop = false;
-    bool monsterPullEnabled = false;
     int howManyMonsterInBoss = 1; // 1 - 10
-    bool mobScannerEnabled = true;
-    int detectedMobCount = 0;
-    int detectedMobSpecies[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-    char detectedMobLabels[8][48] = {};
-    int selectedMobIdx = 0;
-    int32_t selectedMobSpecies = -1;
-    bool mobProbeEnabled = false;
-    int mobProbeSeq = 0;
-    float mobTwoStepX = 0.0f;
-    float mobTwoStepY = 0.0f;
-    float mobTwoStepZ = 0.0f;
-    float mobTwoStepYaw = 0.0f;
-    bool mobTwoStepValid = false;
-    char mobProbeStatus[64] = "Probe Idle";
     float menuAlpha = 0.92f;
     float uiScale = 1.0f;
 
@@ -60,7 +45,7 @@ struct MenuState {
     float panelX = 240.0f;
     float panelY = 80.0f;
     float panelW = 540.0f;
-    float panelH = 740.0f;
+    float panelH = 620.0f;
 
     float hideBtnX = 60.0f;
     float hideBtnY = 140.0f;
@@ -71,7 +56,10 @@ struct MenuState {
     float dragOffsetX = 0.0f;
     float dragOffsetY = 0.0f;
     bool movedDuringDrag = false;
-    int activeSlider = -1; // 0: moveSpeed, 1: multiAtk, 2: multiSkl, 3: alpha, 4: scale, 5: howManyMonsterInBoss
+    // activeSlider:
+    // 0: moveSpeed, 1: multiAtk, 2: multiSkl, 3: alpha, 4: scale, 5: howManyMonsterInBoss
+    // 6: skillDelay, 7: itemDelay, 8: noCastTime
+    int activeSlider = -1;
 };
 
 void initDefaultMenu(MenuState& state);

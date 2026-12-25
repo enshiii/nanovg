@@ -43,19 +43,6 @@
 #define NPC_BUTTON_PROBE_MODE 0
 #endif
 
-#ifndef MOB_SCANNER_SAFE_PROBE_MODE
-#define MOB_SCANNER_SAFE_PROBE_MODE 1
-#endif
-
-// 0 = audit only (default aman), 1 = shadow-compare (catat diff saja), 2 = uji override 1x per panggilan (tanpa repeat)
-#ifndef SKILL_UUID_EXPERIMENT_MODE
-#define SKILL_UUID_EXPERIMENT_MODE 0
-#endif
-
-// 0 = audit only, 1 = throttled/gated write m_nextPosition (0x14C) ke depan karakter
-#ifndef MONSTER_PULL_EXPERIMENT_MODE
-#define MONSTER_PULL_EXPERIMENT_MODE 1
-#endif
 
 namespace {
 constexpr const char* kTargetLibName = "libil2cpp.so";
@@ -63,27 +50,6 @@ constexpr const char* kTargetLibName = "libil2cpp.so";
 constexpr uintptr_t PLAYER_IS_FLY_OFFSET = 0xC0;
 constexpr uintptr_t PLAYER_GM_SPEED_OFFSET = 0x268;
 
-constexpr uintptr_t PLAYER_MOVE_POINT_OFFSET       = 0xF8;   // Vector3
-constexpr uintptr_t PLAYER_NEXT_POS_OFFSET         = 0x258;  // Vector3
-constexpr uintptr_t PLAYER_PREV_WALK_POS_OFFSET    = 0x2AC;  // Vector3
-constexpr uintptr_t OBJ3D_WIN_POS_OFFSET           = 0x60;   // Vector3
-constexpr uintptr_t OBJ3D_ROTATION_OFFSET          = 0x6C;   // Vector3 (yaw = .y)
-
-constexpr uintptr_t kRvaMonsterMgrGetInstance      = 0x231BBE0;
-constexpr uintptr_t kRvaMonsterMgrUpdateData       = 0x2320B58;
-constexpr uintptr_t kRvaMonsterMgrFindByUuid       = 0x2321E40;
-constexpr uintptr_t kRvaMonsterMgrUpdatePos        = 0x2322004;
-constexpr uintptr_t kRvaMonsterGetHP               = 0x231EF04;
-constexpr uintptr_t kRvaMonsterGetUUID             = 0x231EF1C;
-constexpr uintptr_t kRvaMonsterGetLv               = 0x231EF3C;
-constexpr uintptr_t kRvaMonsterGetSpecies          = 0x231EF5C;
-constexpr uintptr_t kRvaMonsterGetKeyName          = 0x231F0C4;
-constexpr uintptr_t PLAYER_TARGET_MONSTER_OFFSET   = 0x70;
-constexpr uintptr_t MONSTER_UUID_OFFSET            = 0x124;
-constexpr uintptr_t MONSTER_SPECIES_OFFSET         = 0x128;
-constexpr uintptr_t MONSTER_HP_OFFSET              = 0x138;
-constexpr uintptr_t MONSTER_NEXT_POS_OFFSET        = 0x14C;
-constexpr float     kTwoStepDistanceUnits          = 2.0f;   // 2 langkah (tuning via logcat)
 
 constexpr int32_t TARGET_WARP8_AREA_ID = 80000;
 constexpr int32_t TARGET_WARP8_X       = 5000;
@@ -109,9 +75,6 @@ constexpr uintptr_t kRvaPlayerMove                = 0x234B420;
 constexpr uintptr_t kRvaSetWarp                   = 0x2ABAA6C;
 constexpr uintptr_t kRvaMonsterToAttack           = 0x221A16C;
 constexpr uintptr_t kRvaSkillUse                  = 0x221A1E4;
-constexpr uintptr_t kRvaPlayerSkillUse            = 0x22DF714;
-constexpr uintptr_t kRvaUseNativeSkillPrep        = 0x22DF744;
-constexpr uintptr_t kRvaSetTargetUuid             = 0x23CD3EC;
 
 constexpr uintptr_t kRvaSetItemDelay              = 0x2347FF8;
 constexpr uintptr_t kRvaGetDelayTime              = 0x268A238;
@@ -150,15 +113,6 @@ constexpr uintptr_t kRvaAreaMgrGetAreaName        = 0x2AB29CC;
 constexpr uintptr_t kRvaAreaMgrIsBattleField      = 0x2AB2CCC;
 constexpr uintptr_t kRvaChangeAreaPacketImport    = 0x2241D68;
 constexpr uintptr_t kRvaClientOnlyPacketImport    = 0x22439D8;
-// === RVA Audit Hooks (log-only, rate-limited) ===
-constexpr uintptr_t kRvaAudit_RecvMonsterFromAttack = 0x21FC9E8;
-constexpr uintptr_t kRvaAudit_RecvSkillUse = 0x21FB214;
-constexpr uintptr_t kRvaAudit_RecvHpMpChange = 0x221693C;
-constexpr uintptr_t kRvaAudit_ClientSocketSetError = 0x2219388;
-constexpr uintptr_t kRvaAudit_CheckSkillCondition = 0x2340C5C;
-constexpr uintptr_t kRvaAudit_ShowSkillFailedLog = 0x2344260;
-constexpr uintptr_t kRvaAudit_CalcSkillRange = 0x233F44C;
-constexpr uintptr_t kRvaAudit_BattleLogAddDealDmg = 0x24F3178;
 
 
 NVGcontext* g_vg = nullptr;
@@ -167,8 +121,7 @@ bool g_inited = false;
 MenuState g_menu;
 pthread_mutex_t g_menuMutex = PTHREAD_MUTEX_INITIALIZER;
 std::atomic<bool> g_loggedIn{false};
-std::atomic<bool> g_monsterPullEnabled{false};
-std::atomic<bool> g_skillHookPassthrough{true};
+
 
 
 
@@ -285,12 +238,9 @@ std::atomic<int32_t> g_lastIslandAreaId{-1};
 
 std::atomic<int> g_monsterAttackRepeat{1};
 std::atomic<int> g_skillUseRepeat{1};
-std::atomic<uint64_t> g_lastSkillUseMs{0};
-std::atomic<uint64_t> g_skillStuckWarnMs{0};
-std::atomic<int32_t> g_lastSkillTargetUuid{0};
-std::atomic<int8_t> g_lastSkillTargetKind{0};
-std::atomic<int> g_expOverrideCount{0};
-constexpr int kMaxExpOverridesPerSession = 6;
+std::atomic<float> g_skillDelayVal{1.0f};   // 1.0 = normal, 0.0 = no delay
+std::atomic<float> g_itemDelayVal{1.0f};    // 1.0 = normal, 0.0 = no delay
+std::atomic<float> g_castTimeVal{1.0f};     // 1.0 = normal, 0.0 = no cast time
 
 std::atomic<bool> g_bossLoopEnabled{false};
 std::atomic<bool> g_bossDeadPending{false};
@@ -325,36 +275,7 @@ using eglSwapBuffers_fn = EGLBoolean (*)(EGLDisplay, EGLSurface);
 eglSwapBuffers_fn orig_eglSwapBuffers = nullptr;
 
 void* (*orig_Player_get_Instance)() = nullptr;
-void* (*orig_MonsterMgr_getInstance)() = nullptr;
-void (*orig_MonsterMgr_updateMonsterData)(void* instance, int32_t uuid, int32_t species, int32_t intx, int32_t intz, int32_t monopoly) = nullptr;
-using MonsterMgr_findByUuid_fn = void* (*)(void* instance, int32_t uuid);
-extern MonsterMgr_findByUuid_fn orig_MonsterMgr_findMonsterByUuid;
-
-
-struct DetectedMobEntry {
-    int32_t species;
-    int32_t lastUuid;
-    int32_t lastX;
-    int32_t lastZ;
-    int32_t seenCount;
-    uint64_t lastSeenMs;
-    int32_t level;
-    char label[48];
-};
-constexpr int kMaxDetectedMobs = 64;
-DetectedMobEntry g_detectedMobs[kMaxDetectedMobs]{};
-std::atomic<int> g_detectedMobCount{0};
-std::atomic<int32_t> g_selectedMobSpecies{-1};
-std::atomic<int32_t> g_lastMobScanAreaId{-1};
-std::atomic<bool> g_mobScannerEnabled{true};
-std::atomic<uintptr_t> g_lastMonsterMgrInst{0};
 std::atomic<uintptr_t> g_libIl2cppBase{0};
-std::atomic<bool> g_playerInstanceReady{false};
-std::atomic<uint64_t> g_playerReadyAtMs{0};
-std::atomic<bool> g_mobHooksInstalled{false};
-std::atomic<bool> g_pendingMobProbeLog{false};
-std::atomic<int> g_pendingMobProbeSeq{0};
-pthread_mutex_t g_mobScanMutex = PTHREAD_MUTEX_INITIALIZER;
 void (*orig_Player_Move)(void* instance) = nullptr;
 void (*orig_setWarp)(void* instance, int areaID, int warpX, int warpZ) = nullptr;
 void (*orig_MonsterToAttack)(void* instance, int monsterID, int skillID) = nullptr;
@@ -495,99 +416,9 @@ void* resolve_player_instance() {
     return nullptr;
 }
 
-static inline void mark_player_instance_ready(uintptr_t addr) {
-    g_lastPlayerInstance.store(addr, std::memory_order_release);
-    bool expected = false;
-    if (g_playerInstanceReady.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
-        uint64_t t = nowMonotonicMs();
-        g_playerReadyAtMs.store(t, std::memory_order_release);
-        LOGI("Player instance ready at %llu ms (addr=0x%llx) -> mob features gated for +5000ms",
-             static_cast<unsigned long long>(t), static_cast<unsigned long long>(addr));
-    }
-}
-
-using Il2CppStrFn = void* (*)(void* instance);
-using Il2CppIntFn = int32_t (*)(void* instance);
-using MonsterMgr_updatePos_fn = void (*)(void* instance, void* monster, float x, float y, float z);
-
-Il2CppStrFn orig_Monster_getKeyName = nullptr;
-Il2CppIntFn orig_Monster_getLv = nullptr;
-Il2CppIntFn orig_Monster_getSpecies = nullptr;
-Il2CppIntFn orig_Monster_getUUID = nullptr;
-Il2CppIntFn orig_Monster_getHP = nullptr;
-MonsterMgr_updatePos_fn orig_MonsterMgr_updateMonsterPos = nullptr;
-
-static bool read_il2cpp_string_to_utf8(void* strObj, char* outBuf, size_t outSize) {
-#if defined(__aarch64__)
-    if (!outBuf || outSize == 0) return false;
-    outBuf[0] = '\0';
-    uintptr_t addr = 0;
-    if (!is_valid_ptr(strObj, addr)) return false;
-    int32_t len = *reinterpret_cast<const int32_t*>(addr + 0x10);
-    if (len <= 0 || len > 128) return false;
-    const uint16_t* chars = reinterpret_cast<const uint16_t*>(addr + 0x14);
-    size_t w = 0;
-    for (int32_t i = 0; i < len && w + 4 < outSize; ++i) {
-        uint16_t c = chars[i];
-        if (c == 0) break;
-        if (c < 0x80) {
-            outBuf[w++] = static_cast<char>(c);
-        } else if (c < 0x800) {
-            outBuf[w++] = static_cast<char>(0xC0 | (c >> 6));
-            outBuf[w++] = static_cast<char>(0x80 | (c & 0x3F));
-        } else {
-            outBuf[w++] = static_cast<char>(0xE0 | (c >> 12));
-            outBuf[w++] = static_cast<char>(0x80 | ((c >> 6) & 0x3F));
-            outBuf[w++] = static_cast<char>(0x80 | (c & 0x3F));
-        }
-    }
-    outBuf[w] = '\0';
-    return w > 0;
-#else
-    (void)strObj; (void)outBuf; (void)outSize;
-    return false;
-#endif
-}
-
-static void build_monster_label(void* monsterObj, int32_t fallbackSpecies, int32_t fallbackLv,
-                                char* outLabel, size_t outSize) {
-    if (!outLabel || outSize == 0) return;
-    outLabel[0] = '\0';
-    char nameBuf[40]{};
-    int32_t lv = fallbackLv;
-
-#if defined(__aarch64__)
-    uintptr_t mAddr = 0;
-    if (is_valid_ptr(monsterObj, mAddr)) {
-        if (orig_Monster_getLv != nullptr) {
-            int32_t v = orig_Monster_getLv(monsterObj);
-            if (v > 0 && v <= 999) lv = v;
-        }
-        if (orig_Monster_getKeyName != nullptr) {
-            void* strObj = orig_Monster_getKeyName(monsterObj);
-            read_il2cpp_string_to_utf8(strObj, nameBuf, sizeof(nameBuf));
-        }
-    }
-#else
-    (void)monsterObj;
-#endif
-
-    if (nameBuf[0] != '\0' && lv > 0) {
-        std::snprintf(outLabel, outSize, "%s Lv.%d", nameBuf, lv);
-    } else if (nameBuf[0] != '\0') {
-        std::snprintf(outLabel, outSize, "%s", nameBuf);
-    } else if (fallbackSpecies > 0 && lv > 0) {
-        std::snprintf(outLabel, outSize, "ID:%d Lv.%d", fallbackSpecies, lv);
-    } else if (fallbackSpecies > 0) {
-        std::snprintf(outLabel, outSize, "ID:%d", fallbackSpecies);
-    }
-}
-
-
 void sync_player_fields(void* instance) {
     uintptr_t addr = 0;
     if (!is_valid_ptr(instance, addr)) return;
-    mark_player_instance_ready(addr);
     uintptr_t prevPlayer = g_lastPlayerInstance.exchange(addr, std::memory_order_acq_rel);
 
     bool wasWarp = g_warpJustExecuted.exchange(false, std::memory_order_acq_rel);
@@ -618,8 +449,7 @@ void* hook_Player_get_Instance() {
         void* player = orig_Player_get_Instance();
         uintptr_t addr = 0;
         if (is_valid_ptr(player, addr)) {
-            mark_player_instance_ready(addr);
-        }
+                }
         return player;
     }
     return nullptr;
@@ -763,223 +593,12 @@ bool call_client_socket_change_area(int32_t areaID, int32_t warpX, int32_t warpZ
 }
 
 
-static inline bool is_mob_feature_unlocked(uint64_t* outRemainMs = nullptr) {
-    if (!g_playerInstanceReady.load(std::memory_order_acquire)) {
-        if (outRemainMs) *outRemainMs = 5000ULL;
-        return false;
-    }
-    uint64_t readyAt = g_playerReadyAtMs.load(std::memory_order_acquire);
-    uint64_t now = nowMonotonicMs();
-    if (readyAt == 0 || now < readyAt + 5000ULL) {
-        if (outRemainMs) *outRemainMs = (readyAt == 0) ? 5000ULL : (readyAt + 5000ULL - now);
-        return false;
-    }
-    if (outRemainMs) *outRemainMs = 0;
-    return true;
-}
-
-void hook_MonsterMgr_updateMonsterData(void* instance, int32_t uuid, int32_t species, int32_t intx, int32_t intz, int32_t monopoly);
-
-static void maybe_install_deferred_mob_hooks() {
-#if MOB_SCANNER_SAFE_PROBE_MODE == 1 && defined(__aarch64__)
-    if (g_mobHooksInstalled.load(std::memory_order_acquire)) return;
-    if (!is_mob_feature_unlocked()) return;
-    uintptr_t base = g_libIl2cppBase.load(std::memory_order_acquire);
-    if (base == 0) return;
-    bool expected = false;
-    if (!g_mobHooksInstalled.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
-
-    // Do NOT hook MonsterManager.getInstance (0x2320000) - short getter trampoline corrupts adjacent opcodes
-    uintptr_t targetVa = base + kRvaMonsterMgrUpdateData;
-    int retMonUpdate = DobbyHook(reinterpret_cast<void*>(targetVa),
-                                 reinterpret_cast<void*>(hook_MonsterMgr_updateMonsterData),
-                                 reinterpret_cast<void**>(reinterpret_cast<void*>(&orig_MonsterMgr_updateMonsterData)));
-    LOGI("DobbyHook [MOB_SCAN DEFERRED +5s] MonsterManager.updateMonsterData va=0x%llx ret=%d orig=%p",
-         static_cast<unsigned long long>(targetVa), retMonUpdate, orig_MonsterMgr_updateMonsterData);
-#endif
-}
-
-static void reset_detected_mobs(int32_t newAreaId) {
-    pthread_mutex_lock(&g_mobScanMutex);
-    std::memset(g_detectedMobs, 0, sizeof(g_detectedMobs));
-    g_detectedMobCount.store(0, std::memory_order_release);
-    g_lastMobScanAreaId.store(newAreaId, std::memory_order_release);
-    pthread_mutex_unlock(&g_mobScanMutex);
-    LOGI("MOB_SCAN reset list for areaID=%d", newAreaId);
-}
-
-static inline float wrap_yaw_deg(float deg) {
-    float w = std::fmod(deg, 360.0f);
-    if (w < 0.0f) w += 360.0f;
-    return w;
-}
-
-static bool compute_two_step_front_pos(float& outX, float& outY, float& outZ, float& outYawDeg, float stepUnits) {
-    if (!is_mob_feature_unlocked()) return false;
-    uintptr_t addr = g_lastPlayerInstance.load(std::memory_order_acquire);
-    void* rawPlayer = reinterpret_cast<void*>(addr);
-    uintptr_t validAddr = 0;
-    if (!is_valid_ptr(rawPlayer, validAddr)) return false;
-
-    float nextPos[3] = {0.0f, 0.0f, 0.0f};
-    float movePt[3]  = {0.0f, 0.0f, 0.0f};
-    float rot[3]     = {0.0f, 0.0f, 0.0f};
-    std::memcpy(nextPos, reinterpret_cast<const void*>(validAddr + PLAYER_NEXT_POS_OFFSET), sizeof(nextPos));
-    std::memcpy(movePt,  reinterpret_cast<const void*>(validAddr + PLAYER_MOVE_POINT_OFFSET), sizeof(movePt));
-    std::memcpy(rot,     reinterpret_cast<const void*>(validAddr + OBJ3D_ROTATION_OFFSET), sizeof(rot));
-
-    if (!std::isfinite(rot[1])) {
-        return false;
-    }
-
-    bool useMovePt = (!std::isfinite(nextPos[0]) || !std::isfinite(nextPos[1]) || !std::isfinite(nextPos[2]) ||
-                      (std::fabs(nextPos[0]) < 0.001f && std::fabs(nextPos[2]) < 0.001f));
-    const float* posSrc = useMovePt ? movePt : nextPos;
-    if (!std::isfinite(posSrc[0]) || !std::isfinite(posSrc[1]) || !std::isfinite(posSrc[2])) {
-        return false;
-    }
-
-    float px = posSrc[0];
-    float py = posSrc[1];
-    float pz = posSrc[2];
-    float yawDeg = wrap_yaw_deg(rot[1]);
-    float yawRad = yawDeg * 0.017453292519943295f;
-
-    outX = px + std::sinf(yawRad) * stepUnits;
-    outY = py;
-    outZ = pz + std::cosf(yawRad) * stepUnits;
-    outYawDeg = yawDeg;
-    return true;
-}
-
-static void record_uuid_candidate(int32_t uuid, int32_t species);
-static void record_detected_mob(int32_t uuid, int32_t species, int32_t intx, int32_t intz, int32_t monopoly) {
-    int32_t curArea = g_lastAreaMgrId.load(std::memory_order_acquire);
-    if (curArea > 0 && curArea != g_lastMobScanAreaId.load(std::memory_order_acquire)) {
-        reset_detected_mobs(curArea);
-    }
-    if (species <= 0) return;
-    record_uuid_candidate(uuid, species);
-
-    uint64_t now = nowMonotonicMs();
-    bool isNew = false;
-    int totalCount = 0;
-    pthread_mutex_lock(&g_mobScanMutex);
-    int n = g_detectedMobCount.load(std::memory_order_relaxed);
-    int foundIdx = -1;
-    for (int i = 0; i < n; ++i) {
-        if (g_detectedMobs[i].species == species) {
-            foundIdx = i;
-            break;
-        }
-    }
-    if (foundIdx >= 0) {
-        g_detectedMobs[foundIdx].lastUuid = uuid;
-        g_detectedMobs[foundIdx].lastX = intx;
-        g_detectedMobs[foundIdx].lastZ = intz;
-        g_detectedMobs[foundIdx].seenCount += 1;
-        g_detectedMobs[foundIdx].lastSeenMs = now;
-        totalCount = n;
-    } else if (n < kMaxDetectedMobs) {
-        g_detectedMobs[n].species = species;
-        g_detectedMobs[n].lastUuid = uuid;
-        g_detectedMobs[n].lastX = intx;
-        g_detectedMobs[n].lastZ = intz;
-        g_detectedMobs[n].seenCount = 1;
-        g_detectedMobs[n].lastSeenMs = now;
-        g_detectedMobCount.store(n + 1, std::memory_order_release);
-        totalCount = n + 1;
-        isNew = true;
-    } else {
-        totalCount = n;
-    }
-    pthread_mutex_unlock(&g_mobScanMutex);
-
-    uintptr_t mgrAddr = g_lastMonsterMgrInst.load(std::memory_order_acquire);
-    uintptr_t validMgr = 0;
-    if (uuid != 0 && orig_MonsterMgr_findMonsterByUuid != nullptr &&
-        is_valid_ptr(reinterpret_cast<void*>(mgrAddr), validMgr)) {
-        void* mObj = orig_MonsterMgr_findMonsterByUuid(reinterpret_cast<void*>(validMgr), uuid);
-        uintptr_t mAddr = 0;
-        if (is_valid_ptr(mObj, mAddr)) {
-            char lbl[48]{};
-            int32_t lv = (orig_Monster_getLv != nullptr) ? orig_Monster_getLv(mObj) : 0;
-            build_monster_label(mObj, species, lv, lbl, sizeof(lbl));
-            if (lbl[0] != '\0') {
-                pthread_mutex_lock(&g_mobScanMutex);
-                int nCur = g_detectedMobCount.load(std::memory_order_acquire);
-                for (int i = 0; i < nCur; ++i) {
-                    if (g_detectedMobs[i].species == species) {
-                        if (lv > 0) g_detectedMobs[i].level = lv;
-                        std::snprintf(g_detectedMobs[i].label, sizeof(g_detectedMobs[i].label), "%s", lbl);
-                        break;
-                    }
-                }
-                pthread_mutex_unlock(&g_mobScanMutex);
-            }
-        }
-    }
-
-    if (isNew) {
-        bool playerReady = g_playerInstanceReady.load(std::memory_order_acquire);
-        LOGI("MOB_SCAN NEW area=%d species=%d uuid=%d mobXZ=(%d,%d) mono=%d total=%d playerReady=%d (2step deferred)",
-             curArea, species, uuid, intx, intz, monopoly, totalCount, playerReady ? 1 : 0);
-    }
-}
-
-void* hook_MonsterMgr_getInstance() {
-    void* inst = orig_MonsterMgr_getInstance ? orig_MonsterMgr_getInstance() : nullptr;
-    uintptr_t addr = 0;
-    if (is_valid_ptr(inst, addr)) {
-        g_lastMonsterMgrInst.store(addr, std::memory_order_release);
-    }
-    return inst;
-}
-
-void hook_MonsterMgr_updateMonsterData(void* instance, int32_t uuid, int32_t species, int32_t intx, int32_t intz, int32_t monopoly) {
-    static std::atomic<uint64_t> rawHits{0};
-    static std::atomic<uint64_t> lastRawLogMs{0};
-    uint64_t hitSeq = rawHits.fetch_add(1, std::memory_order_relaxed) + 1;
-    uint64_t now = nowMonotonicMs();
-    uint64_t prevLog = lastRawLogMs.load(std::memory_order_relaxed);
-
-    uint64_t remainMs = 0;
-    bool unlocked = is_mob_feature_unlocked(&remainMs);
-    bool scanEn = g_mobScannerEnabled.load(std::memory_order_acquire);
-    bool loggedIn = isLoggedInAtomic();
-
-    if (hitSeq <= 3) {
-        lastRawLogMs.store(now, std::memory_order_relaxed);
-        LOGI("MOB_SCAN RAW #%llu inst=%p uuid=%d sp=%d pos=(%d,%d) mono=%d area=%d unlk=%d(%llums) scan=%d login=%d",
-             static_cast<unsigned long long>(hitSeq), instance, uuid, species, intx, intz, monopoly,
-             g_lastAreaMgrId.load(std::memory_order_acquire),
-             unlocked ? 1 : 0, static_cast<unsigned long long>(remainMs),
-             scanEn ? 1 : 0, loggedIn ? 1 : 0);
-    }
-
-    if (unlocked) {
-        uintptr_t addr = 0;
-        if (is_valid_ptr(instance, addr)) {
-            g_lastMonsterMgrInst.store(addr, std::memory_order_release);
-        }
-        if (scanEn && loggedIn) {
-            if (species > 0) {
-                record_detected_mob(uuid, species, intx, intz, monopoly);
-            }
-        }
-    }
-    if (orig_MonsterMgr_updateMonsterData) {
-        orig_MonsterMgr_updateMonsterData(instance, uuid, species, intx, intz, monopoly);
-    }
-}
-
 int32_t hook_AreaMgr_getAreaID(void* instance) {
     int32_t areaId = orig_AreaMgr_getAreaID ? orig_AreaMgr_getAreaID(instance) : -1;
     int32_t prev = g_lastAreaMgrId.exchange(areaId, std::memory_order_acq_rel);
     if (areaId != prev) {
         uint64_t now = nowMonotonicMs();
         g_lastAreaChangeMs.store(now, std::memory_order_release);
-        reset_detected_mobs(areaId);
         int32_t pendingArea = g_pendingReentryAreaId.load(std::memory_order_acquire);
         if (pendingArea > 0 && areaId == pendingArea) {
             g_changeAreaInFlight.store(false, std::memory_order_release);
@@ -1281,57 +900,8 @@ void hook_MonsterToAttack(void* instance, int monsterID, int skillID) {
     inCall = false;
 }
 
-void (*orig_Player_skillUse)(void* instance, int32_t targetUUID, int32_t targetKind, int32_t skillID, int32_t skillLv) = nullptr;
-static void record_uuid_candidate(int32_t uuid, int32_t species);
-static void mark_uuid_candidate_pulled(int32_t uuid, uint64_t nowMs);
-extern std::atomic<uint64_t> g_lastSkillActivityMs;
-extern std::atomic<int32_t> g_activeSkillTargetUuid;
-
-void (*orig_UseNativeSkillPrep)(void* instance, int32_t targetUUID, int32_t targetKind, int32_t skillID, int32_t skillLv) = nullptr;
-void (*orig_setTargetUuid)(void* instance, int32_t uuid) = nullptr;
-
-void hook_Player_skillUse(void* instance, int32_t targetUUID, int32_t targetKind, int32_t skillID, int32_t skillLv) {
-    if (targetKind == 1 && targetUUID != 0) {
-        record_uuid_candidate(targetUUID, g_selectedMobSpecies.load(std::memory_order_acquire));
-        g_activeSkillTargetUuid.store(targetUUID, std::memory_order_release);
-        g_lastSkillActivityMs.store(nowMonotonicMs(), std::memory_order_release);
-    }
-    LOGI("SRC_SKILL_USE inst=%p uuid=%d kind=%d skill=%d lv=%d",
-         instance, targetUUID, targetKind, skillID, skillLv);
-    if (orig_Player_skillUse) orig_Player_skillUse(instance, targetUUID, targetKind, skillID, skillLv);
-}
-
-void hook_UseNativeSkillPrep(void* instance, int32_t targetUUID, int32_t targetKind, int32_t skillID, int32_t skillLv) {
-    if (g_skillHookPassthrough.load(std::memory_order_acquire)) {
-        if (orig_UseNativeSkillPrep) orig_UseNativeSkillPrep(instance, targetUUID, targetKind, skillID, skillLv);
-        return;
-    }
-
-    if (targetKind == 1 && targetUUID != 0) {
-        record_uuid_candidate(targetUUID, g_selectedMobSpecies.load(std::memory_order_acquire));
-        g_activeSkillTargetUuid.store(targetUUID, std::memory_order_release);
-        g_lastSkillActivityMs.store(nowMonotonicMs(), std::memory_order_release);
-    }
-    LOGI("SRC_SKILL_PREP inst=%p uuid=%d kind=%d skill=%d lv=%d",
-         instance, targetUUID, targetKind, skillID, skillLv);
-    if (orig_UseNativeSkillPrep) orig_UseNativeSkillPrep(instance, targetUUID, targetKind, skillID, skillLv);
-}
-
-void hook_setTargetUuid(void* instance, int32_t uuid) {
-    if (uuid != 0) record_uuid_candidate(uuid, g_selectedMobSpecies.load(std::memory_order_acquire));
-    LOGI("SRC_SET_TARGET inst=%p uuid=%d", instance, uuid);
-    if (orig_setTargetUuid) orig_setTargetUuid(instance, uuid);
-}
-
 void hook_SkillUse(void* instance, int16_t skillID, int8_t skillLv, int32_t targetUUID, int8_t targetKind) {
-    if (g_skillHookPassthrough.load(std::memory_order_acquire)) {
-        if (orig_SkillUse) orig_SkillUse(instance, skillID, skillLv, targetUUID, targetKind);
-        return;
-    }
-
     static thread_local bool inCall = false;
-    static std::atomic<uint64_t> auditSeq{0};
-    static std::atomic<uint64_t> lastAuditLogMs{0};
     if (orig_SkillUse == nullptr) return;
     if (inCall || !isLoggedInAtomic()) {
         orig_SkillUse(instance, skillID, skillLv, targetUUID, targetKind);
@@ -1341,116 +911,16 @@ void hook_SkillUse(void* instance, int16_t skillID, int8_t skillLv, int32_t targ
     if (repeatCount < 1) repeatCount = 1;
     if (repeatCount > 5) repeatCount = 5;
 
-    uint64_t now = nowMonotonicMs();
-    uint64_t seq = auditSeq.fetch_add(1, std::memory_order_relaxed) + 1;
-    uint64_t prevAudit = lastAuditLogMs.load(std::memory_order_relaxed);
-    int32_t selectedSp = g_selectedMobSpecies.load(std::memory_order_acquire);
-    if (targetKind == 1 && targetUUID != 0) {
-        record_uuid_candidate(targetUUID, selectedSp);
-        g_activeSkillTargetUuid.store(targetUUID, std::memory_order_release);
-        g_lastSkillActivityMs.store(now, std::memory_order_release);
-    }
-    int32_t prevTargetUuid = g_lastSkillTargetUuid.exchange(targetUUID, std::memory_order_acq_rel);
-    int8_t prevTargetKind = g_lastSkillTargetKind.exchange(targetKind, std::memory_order_acq_rel);
-    int32_t scannedUuid = 0;
-    int32_t scannedX = 0;
-    int32_t scannedZ = 0;
-    if (selectedSp > 0) {
-        pthread_mutex_lock(&g_mobScanMutex);
-        int n = g_detectedMobCount.load(std::memory_order_acquire);
-        for (int i = 0; i < n; ++i) {
-            if (g_detectedMobs[i].species == selectedSp) {
-                scannedUuid = g_detectedMobs[i].lastUuid;
-                scannedX = g_detectedMobs[i].lastX;
-                scannedZ = g_detectedMobs[i].lastZ;
-                break;
-            }
-        }
-        pthread_mutex_unlock(&g_mobScanMutex);
-    }
-
-    uintptr_t instAddr = 0;
-    int32_t instField10 = 0;
-    int32_t instField14 = 0;
-    if (is_valid_ptr(instance, instAddr)) {
-        instField10 = *reinterpret_cast<const int32_t*>(instAddr + 0x10);
-        instField14 = *reinterpret_cast<const int32_t*>(instAddr + 0x14);
-    }
-
-    if (seq <= 30 || (now - prevAudit) >= 350ULL) {
-        lastAuditLogMs.store(now, std::memory_order_relaxed);
-        int32_t deltaUuid = targetUUID - prevTargetUuid;
-        LOGI("SKILL_AUDIT #%llu inst=%p skillID=%d lv=%d targetUUID=%d(prev=%d,d=%d) targetKind=%d(prev=%d) repeat=%d area=%d selSp=%d scanUUID=%d scanXZ=(%d,%d) f10=%d f14=%d expMode=%d",
-             static_cast<unsigned long long>(seq),
-             instance,
-             static_cast<int>(skillID),
-             static_cast<int>(skillLv),
-             targetUUID, prevTargetUuid, deltaUuid,
-             static_cast<int>(targetKind), static_cast<int>(prevTargetKind),
-             repeatCount,
-             g_lastAreaMgrId.load(std::memory_order_acquire),
-             selectedSp,
-             scannedUuid, scannedX, scannedZ,
-             instField10, instField14,
-             SKILL_UUID_EXPERIMENT_MODE);
-    }
-
-    int32_t effectiveTargetUUID = targetUUID;
-    int effectiveRepeat = repeatCount;
-#if SKILL_UUID_EXPERIMENT_MODE == 1
-    bool matchedAnyScan = false;
-    pthread_mutex_lock(&g_mobScanMutex);
-    int scanN = g_detectedMobCount.load(std::memory_order_acquire);
-    for (int i = 0; i < scanN; ++i) {
-        if (g_detectedMobs[i].lastUuid == targetUUID) {
-            matchedAnyScan = true;
-            break;
-        }
-    }
-    pthread_mutex_unlock(&g_mobScanMutex);
-    if (seq <= 40 || (now - prevAudit) >= 350ULL) {
-        LOGI("SKILL_EXP_SHADOW #%llu matchScan=%d targetUUID=%d scanUUID=%d",
-             static_cast<unsigned long long>(seq), matchedAnyScan ? 1 : 0, targetUUID, scannedUuid);
-    }
-#elif SKILL_UUID_EXPERIMENT_MODE == 2
-    if (scannedUuid != 0 && targetKind == 1) {
-        int expUsed = g_expOverrideCount.load(std::memory_order_acquire);
-        if (expUsed < kMaxExpOverridesPerSession) {
-            int nextExp = g_expOverrideCount.fetch_add(1, std::memory_order_acq_rel) + 1;
-            effectiveTargetUUID = scannedUuid;
-            effectiveRepeat = 1;
-            LOGI("SKILL_EXP_OVERRIDE #%d/%d origUUID=%d -> scanUUID=%d skillID=%d",
-                 nextExp, kMaxExpOverridesPerSession, targetUUID, effectiveTargetUUID, static_cast<int>(skillID));
-        }
-    }
-#endif
-
-    uint64_t prevSkillMs = g_lastSkillUseMs.exchange(now, std::memory_order_acq_rel);
-    if (prevSkillMs > 0 && (now - prevSkillMs) < 35ULL && repeatCount == 1) {
-        uint64_t lastWarn = g_skillStuckWarnMs.load(std::memory_order_acquire);
-        if (lastWarn == 0 || (now - lastWarn) >= 1000ULL) {
-            g_skillStuckWarnMs.store(now, std::memory_order_release);
-            LOGI("ANTI_STUCK SkillUse rapid-refire delta=%llu ms skillID=%d area=%d",
-                 static_cast<unsigned long long>(now - prevSkillMs),
-                 static_cast<int>(skillID),
-                 g_lastAreaMgrId.load(std::memory_order_acquire));
-        }
-    }
-
     inCall = true;
-    for (int i = 0; i < effectiveRepeat; ++i) {
-        orig_SkillUse(instance, skillID, skillLv, effectiveTargetUUID, targetKind);
+    for (int i = 0; i < repeatCount; ++i) {
+        orig_SkillUse(instance, skillID, skillLv, targetUUID, targetKind);
     }
     inCall = false;
 }
 
 void hook_setItemDelay(void* instance, int type) {
-    bool itemDelayOn = false;
-    {
-        MenuLock lock;
-        itemDelayOn = g_menu.loggedIn && g_menu.itemDelay;
-    }
-    if (itemDelayOn) {
+    float val = g_itemDelayVal.load(std::memory_order_acquire);
+    if (isLoggedInAtomic() && val <= 0.001f) {
         return;
     }
     if (orig_setItemDelay != nullptr) {
@@ -1459,67 +929,33 @@ void hook_setItemDelay(void* instance, int type) {
 }
 
 float hook_getDelayTime(void* instance) {
-    static std::atomic<uint64_t> delayLogs{0};
-    static std::atomic<bool> prevMotionState{false};
-    bool skillDelayOn = false;
-    bool curMotion = false;
-    {
-        MenuLock lock;
-        skillDelayOn = g_menu.loggedIn && g_menu.skillDelay;
-        curMotion = g_menu.loggedIn && g_menu.noSkillMotion;
+    if (!isLoggedInAtomic()) {
+        return (orig_getDelayTime != nullptr) ? orig_getDelayTime(instance) : 0.0f;
     }
-    bool prevMotion = prevMotionState.exchange(curMotion, std::memory_order_acq_rel);
-    if (skillDelayOn) {
-        uint64_t n = delayLogs.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (n <= 25 || curMotion != prevMotion) {
-            if (n <= 60) {
-                LOGI("DELAY_RET_SKIP getDelayTime #%llu inst=%p -> 0.0f (orig skipped) motion=%d",
-                     static_cast<unsigned long long>(n), instance, curMotion ? 1 : 0);
-            }
-        }
-        return 0.0f;
-    }
-    return (orig_getDelayTime != nullptr) ? orig_getDelayTime(instance) : 0.0f;
+    float mult = g_skillDelayVal.load(std::memory_order_acquire);
+    if (mult <= 0.001f) return 0.0f;
+    float base = (orig_getDelayTime != nullptr) ? orig_getDelayTime(instance) : 0.0f;
+    return base * mult;
 }
 
 float hook_CalcDelayTime(void* instance) {
-    static std::atomic<int> hitLogs{0};
-    bool skillDelayOn = false;
-    bool curMotion = false;
-    {
-        MenuLock lock;
-        skillDelayOn = g_menu.loggedIn && g_menu.skillDelay;
-        curMotion = g_menu.loggedIn && g_menu.noSkillMotion;
+    if (!isLoggedInAtomic()) {
+        return (orig_CalcDelayTime != nullptr) ? orig_CalcDelayTime(instance) : 0.0f;
     }
-    if (skillDelayOn) {
-        int n = hitLogs.fetch_add(1, std::memory_order_relaxed);
-        if (n < 12) {
-            LOGI("DELAY_RET_SKIP CalcDelayTime #%d inst=%p -> 0.0f (orig skipped) motion=%d",
-                 n + 1, instance, curMotion ? 1 : 0);
-        }
-        return 0.0f;
-    }
-    return (orig_CalcDelayTime != nullptr) ? orig_CalcDelayTime(instance) : 0.0f;
+    float mult = g_skillDelayVal.load(std::memory_order_acquire);
+    if (mult <= 0.001f) return 0.0f;
+    float base = (orig_CalcDelayTime != nullptr) ? orig_CalcDelayTime(instance) : 0.0f;
+    return base * mult;
 }
 
 float hook_CommonCalcSkillDelayTime(void* instance) {
-    static std::atomic<int> hitLogs{0};
-    bool skillDelayOn = false;
-    bool curMotion = false;
-    {
-        MenuLock lock;
-        skillDelayOn = g_menu.loggedIn && g_menu.skillDelay;
-        curMotion = g_menu.loggedIn && g_menu.noSkillMotion;
+    if (!isLoggedInAtomic()) {
+        return (orig_CommonCalcSkillDelayTime != nullptr) ? orig_CommonCalcSkillDelayTime(instance) : 0.0f;
     }
-    if (skillDelayOn) {
-        int n = hitLogs.fetch_add(1, std::memory_order_relaxed);
-        if (n < 12) {
-            LOGI("DELAY_RET_SKIP CommonCalcSkillDelayTime #%d inst=%p -> 0.0f (orig skipped) motion=%d",
-                 n + 1, instance, curMotion ? 1 : 0);
-        }
-        return 0.0f;
-    }
-    return (orig_CommonCalcSkillDelayTime != nullptr) ? orig_CommonCalcSkillDelayTime(instance) : 0.0f;
+    float mult = g_skillDelayVal.load(std::memory_order_acquire);
+    if (mult <= 0.001f) return 0.0f;
+    float base = (orig_CommonCalcSkillDelayTime != nullptr) ? orig_CommonCalcSkillDelayTime(instance) : 0.0f;
+    return base * mult;
 }
 
 int hook_getSkillMotion(void* instance, int skillID) {
@@ -1530,7 +966,7 @@ int hook_getSkillMotion(void* instance, int skillID) {
     {
         MenuLock lock;
         noMotion = g_menu.loggedIn && g_menu.noSkillMotion;
-        skillDelayOn = g_menu.loggedIn && g_menu.skillDelay;
+        skillDelayOn = g_menu.loggedIn && (g_menu.skillDelay <= 0.001f);
     }
     if (noMotion) {
         int n = motionLogs.fetch_add(1, std::memory_order_relaxed);
@@ -1563,12 +999,14 @@ int hook_getCastTime(void* instance, void* skill, int useSspd) {
         origVal = orig_getCastTime(instance, skill, useSspd);
     }
 
-    bool active = false;
-    {
-        MenuLock lock;
-        active = g_menu.loggedIn && g_menu.noCastTime;
+    bool loggedIn = isLoggedInAtomic();
+    float castMult = g_castTimeVal.load(std::memory_order_acquire);
+    bool active = loggedIn && (castMult < 0.999f);
+    int outVal = origVal;
+    if (loggedIn && origVal > 0) {
+        if (castMult <= 0.001f) outVal = 0;
+        else if (castMult < 0.999f) outVal = static_cast<int>(origVal * castMult);
     }
-    int outVal = (active && origVal > 0) ? 0 : origVal;
 
     uint64_t prevLog = lastLogMs.load(std::memory_order_relaxed);
     if (seq <= 25 || (now - prevLog) >= 250ULL || (active && origVal > 0 && (now - prevLog) >= 100ULL)) {
@@ -1597,7 +1035,7 @@ bool hook_Player_IsCasting(void* instance) {
     uint64_t n = seq.fetch_add(1, std::memory_order_relaxed) + 1;
     uint64_t now = nowMonotonicMs();
     uint64_t prev = lastLogMs.load(std::memory_order_relaxed);
-    bool noCast = isLoggedInAtomic() && g_menu.noCastTime;
+    bool noCast = isLoggedInAtomic() && (g_castTimeVal.load(std::memory_order_acquire) <= 0.001f);
     if (n <= 12 || (now - prev) >= 400ULL) {
         lastLogMs.store(now, std::memory_order_relaxed);
         LOGI("CAST_UI_AUDIT Player.IsCasting seq=%llu inst=%p -> %d noCast=%d area=%d",
@@ -1613,7 +1051,7 @@ void hook_Player_UpdateCasting(void* instance) {
     static std::atomic<uint64_t> lastLogMs{0};
     uint64_t n = seq.fetch_add(1, std::memory_order_relaxed) + 1;
     uint64_t now = nowMonotonicMs();
-    bool noCast = isLoggedInAtomic() && g_menu.noCastTime;
+    bool noCast = isLoggedInAtomic() && (g_castTimeVal.load(std::memory_order_acquire) <= 0.001f);
     if (n <= 12 || (now - lastLogMs.load(std::memory_order_relaxed)) >= 500ULL) {
         lastLogMs.store(now, std::memory_order_relaxed);
         LOGI("CAST_UI_AUDIT Player.UpdateCasting seq=%llu inst=%p noCast=%d area=%d",
@@ -1647,8 +1085,8 @@ void hook_Player_ResetSkillDelay(void* instance) {
     static std::atomic<uint64_t> lastLogMs{0};
     uint64_t n = seq.fetch_add(1, std::memory_order_relaxed) + 1;
     uint64_t now = nowMonotonicMs();
-    bool skillDelayOn = isLoggedInAtomic() && g_menu.skillDelay;
-    bool noCast = isLoggedInAtomic() && g_menu.noCastTime;
+    bool skillDelayOn = isLoggedInAtomic() && (g_skillDelayVal.load(std::memory_order_acquire) <= 0.001f);
+    bool noCast = isLoggedInAtomic() && (g_castTimeVal.load(std::memory_order_acquire) <= 0.001f);
     if (n <= 15 || (now - lastLogMs.load(std::memory_order_relaxed)) >= 400ULL) {
         lastLogMs.store(now, std::memory_order_relaxed);
         LOGI("CAST_RESET_AUDIT Player.ResetSkillDelay seq=%llu inst=%p skillDelay=%d noCast=%d area=%d",
@@ -1664,8 +1102,8 @@ void hook_Player_ResetSkillCast(void* instance) {
     static std::atomic<uint64_t> lastLogMs{0};
     uint64_t n = seq.fetch_add(1, std::memory_order_relaxed) + 1;
     uint64_t now = nowMonotonicMs();
-    bool skillDelayOn = isLoggedInAtomic() && g_menu.skillDelay;
-    bool noCast = isLoggedInAtomic() && g_menu.noCastTime;
+    bool skillDelayOn = isLoggedInAtomic() && (g_skillDelayVal.load(std::memory_order_acquire) <= 0.001f);
+    bool noCast = isLoggedInAtomic() && (g_castTimeVal.load(std::memory_order_acquire) <= 0.001f);
     if (n <= 15 || (now - lastLogMs.load(std::memory_order_relaxed)) >= 400ULL) {
         lastLogMs.store(now, std::memory_order_relaxed);
         LOGI("CAST_RESET_AUDIT Player.ResetSkillCast seq=%llu inst=%p skillDelay=%d noCast=%d area=%d",
@@ -1682,8 +1120,8 @@ int hook_Player_getDelayBarDraw(void* instance) {
     int val = orig_Player_getDelayBarDraw ? orig_Player_getDelayBarDraw(instance) : 0;
     uint64_t n = seq.fetch_add(1, std::memory_order_relaxed) + 1;
     uint64_t now = nowMonotonicMs();
-    bool skillDelayOn = isLoggedInAtomic() && g_menu.skillDelay;
-    bool noCast = isLoggedInAtomic() && g_menu.noCastTime;
+    bool skillDelayOn = isLoggedInAtomic() && (g_skillDelayVal.load(std::memory_order_acquire) <= 0.001f);
+    bool noCast = isLoggedInAtomic() && (g_castTimeVal.load(std::memory_order_acquire) <= 0.001f);
     if (n <= 15 || (now - lastLogMs.load(std::memory_order_relaxed)) >= 800ULL) {
         lastLogMs.store(now, std::memory_order_relaxed);
         LOGI("DELAY_BAR_AUDIT Player.getDelayBarDraw #%llu inst=%p val=%d skillDelay=%d noCast=%d area=%d",
@@ -1695,15 +1133,7 @@ int hook_Player_getDelayBarDraw(void* instance) {
 }
 
 
-template <typename T>
-static auto sync_menu_pull_impl(const T& m, int) -> decltype(m.monsterPullEnabled, void()) {
-    g_monsterPullEnabled.store(m.monsterPullEnabled, std::memory_order_release);
-}
-template <typename T>
-static void sync_menu_pull_impl(const T&, long) {}
-
 void syncWarpRequestFromMenu() {
-    sync_menu_pull_impl(g_menu, 0);
     int currentWarp = -1;
     bool loggedIn = false;
     {
@@ -1722,250 +1152,6 @@ void syncWarpRequestFromMenu() {
 void enqueue_client_socket_change_area(int32_t areaID, int32_t warpX, int32_t warpZ);
 void flushQueuedChangeAreaOnMainThread();
 
-MonsterMgr_findByUuid_fn orig_MonsterMgr_findMonsterByUuid = nullptr;
-
-static void audit_monster_object_readonly(int32_t selectedSpecies, int32_t scannedUuid) {
-#if defined(__aarch64__)
-    static uint64_t lastAuditMs = 0;
-    static int32_t lastLoggedUuid = 0;
-    static int32_t lastLoggedSpecies = 0;
-    uint64_t now = nowMonotonicMs();
-    if (lastAuditMs > 0 && (now - lastAuditMs) < 1200ULL) return;
-
-    uintptr_t mgrAddr = g_lastMonsterMgrInst.load(std::memory_order_acquire);
-    void* mgrInst = reinterpret_cast<void*>(mgrAddr);
-    uintptr_t validMgr = 0;
-    bool hasMgr = is_valid_ptr(mgrInst, validMgr);
-
-    void* monsterObj = nullptr;
-    const char* srcTag = "none";
-
-    if (hasMgr && orig_MonsterMgr_findMonsterByUuid != nullptr && scannedUuid != 0) {
-        monsterObj = orig_MonsterMgr_findMonsterByUuid(reinterpret_cast<void*>(validMgr), scannedUuid);
-        uintptr_t mAddr = 0;
-        if (is_valid_ptr(monsterObj, mAddr)) {
-            srcTag = "findByUuid";
-        } else {
-            monsterObj = nullptr;
-        }
-    }
-
-    if (monsterObj == nullptr) {
-        uintptr_t pAddr = 0;
-        if (is_valid_ptr(reinterpret_cast<void*>(g_lastPlayerInstance.load(std::memory_order_acquire)), pAddr)) {
-            void* tm = *reinterpret_cast<void* const*>(pAddr + PLAYER_TARGET_MONSTER_OFFSET);
-            uintptr_t mAddr = 0;
-            if (is_valid_ptr(tm, mAddr)) {
-                monsterObj = tm;
-                srcTag = "player+0x70";
-            }
-        }
-    }
-
-    uintptr_t mAddr = 0;
-    if (!is_valid_ptr(monsterObj, mAddr)) return;
-
-    int32_t mUuid = *reinterpret_cast<const int32_t*>(mAddr + MONSTER_UUID_OFFSET);
-    int32_t mSpecies = *reinterpret_cast<const int32_t*>(mAddr + MONSTER_SPECIES_OFFSET);
-    int32_t mHp = *reinterpret_cast<const int32_t*>(mAddr + MONSTER_HP_OFFSET);
-    float nextPos[3] = {0.0f, 0.0f, 0.0f};
-    std::memcpy(nextPos, reinterpret_cast<const void*>(mAddr + MONSTER_NEXT_POS_OFFSET), sizeof(nextPos));
-
-    bool posFinite = std::isfinite(nextPos[0]) && std::isfinite(nextPos[1]) && std::isfinite(nextPos[2]);
-    if (!posFinite) return;
-
-    if (mUuid == lastLoggedUuid && mSpecies == lastLoggedSpecies && (now - lastAuditMs) < 5000ULL) {
-        return;
-    }
-
-    lastAuditMs = now;
-    lastLoggedUuid = mUuid;
-    lastLoggedSpecies = mSpecies;
-
-    char mLabel[48]{};
-    int32_t mLv = (orig_Monster_getLv != nullptr) ? orig_Monster_getLv(monsterObj) : 0;
-    build_monster_label(monsterObj, mSpecies, mLv, mLabel, sizeof(mLabel));
-    if (mLabel[0] != '\0') {
-        pthread_mutex_lock(&g_mobScanMutex);
-        int nCur = g_detectedMobCount.load(std::memory_order_acquire);
-        for (int i = 0; i < nCur; ++i) {
-            if (g_detectedMobs[i].species == mSpecies) {
-                if (mLv > 0) g_detectedMobs[i].level = mLv;
-                std::snprintf(g_detectedMobs[i].label, sizeof(g_detectedMobs[i].label), "%s", mLabel);
-                break;
-            }
-        }
-        pthread_mutex_unlock(&g_mobScanMutex);
-    }
-    LOGI("MONSTER_OBJ_AUDIT src=%s mgr=0x%llx obj=0x%llx selSp=%d scanUUID=%d mUUID=%d mSp=%d mHP=%d label=%s nextPos=(%.2f,%.2f,%.2f)",
-         srcTag,
-         static_cast<unsigned long long>(validMgr),
-         static_cast<unsigned long long>(mAddr),
-         selectedSpecies, scannedUuid, mUuid, mSpecies, mHp,
-         mLabel[0] ? mLabel : "-",
-         nextPos[0], nextPos[1], nextPos[2]);
-#else
-    (void)selectedSpecies;
-    (void)scannedUuid;
-#endif
-}
-
-std::atomic<uint64_t> g_lastMonsterPullMs{0};
-std::atomic<int> g_monsterPullWriteCount{0};
-std::atomic<uint64_t> g_lastSkillActivityMs{0};
-std::atomic<int32_t> g_activeSkillTargetUuid{0};
-constexpr uint64_t kPullPauseAfterSkillMs = 600ULL;
-constexpr int kMaxMonsterPullWritesPerSession = 50000;
-constexpr uint64_t kMonsterPullCooldownMs = 180ULL;
-
-constexpr int kUuidCandidateCap = 32;
-struct UuidCandidateEntry {
-    int32_t uuid;
-    int32_t species;
-    uint64_t lastSeenMs;
-    uint64_t lastPulledMs;
-};
-UuidCandidateEntry g_uuidPool[kUuidCandidateCap]{};
-std::atomic<int> g_uuidPoolWriteIdx{0};
-pthread_mutex_t g_uuidPoolMutex = PTHREAD_MUTEX_INITIALIZER;
-
-static void record_uuid_candidate(int32_t uuid, int32_t species = -1) {
-    if (uuid == 0) return;
-    uint64_t now = nowMonotonicMs();
-    pthread_mutex_lock(&g_uuidPoolMutex);
-    int found = -1;
-    for (int i = 0; i < kUuidCandidateCap; ++i) {
-        if (g_uuidPool[i].uuid == uuid) {
-            found = i;
-            break;
-        }
-    }
-    if (found >= 0) {
-        g_uuidPool[found].lastSeenMs = now;
-        if (species > 0) g_uuidPool[found].species = species;
-    } else {
-        int idx = g_uuidPoolWriteIdx.fetch_add(1, std::memory_order_acq_rel) % kUuidCandidateCap;
-        g_uuidPool[idx] = UuidCandidateEntry{uuid, species, now, 0};
-    }
-    pthread_mutex_unlock(&g_uuidPoolMutex);
-}
-
-static void mark_uuid_candidate_pulled(int32_t uuid, uint64_t nowMs) {
-    if (uuid == 0) return;
-    pthread_mutex_lock(&g_uuidPoolMutex);
-    for (int i = 0; i < kUuidCandidateCap; ++i) {
-        if (g_uuidPool[i].uuid == uuid) {
-            g_uuidPool[i].lastPulledMs = nowMs;
-            break;
-        }
-    }
-    pthread_mutex_unlock(&g_uuidPoolMutex);
-}
-
-static void maybe_pull_monster_next_pos_readonly_gated(int32_t selectedSpecies, int32_t scannedUuid,
-                                                        float tx, float ty, float tz, bool okPos) {
-#if MONSTER_PULL_EXPERIMENT_MODE == 1 && defined(__aarch64__)
-    if (!okPos || selectedSpecies <= 0) return;
-    if (!std::isfinite(tx) || !std::isfinite(ty) || !std::isfinite(tz)) return;
-
-    uint64_t now = nowMonotonicMs();
-    uint64_t lastSkillMs = g_lastSkillActivityMs.load(std::memory_order_acquire);
-    if (lastSkillMs > 0 && (now - lastSkillMs) < kPullPauseAfterSkillMs) return;
-
-    uint64_t lastPull = g_lastMonsterPullMs.load(std::memory_order_acquire);
-    if (lastPull > 0 && (now - lastPull) < kMonsterPullCooldownMs) return;
-
-    uintptr_t mgrAddr = g_lastMonsterMgrInst.load(std::memory_order_acquire);
-    uintptr_t validMgr = 0;
-    if (!is_valid_ptr(reinterpret_cast<void*>(mgrAddr), validMgr)) return;
-    if (orig_MonsterMgr_findMonsterByUuid == nullptr) return;
-
-    // Collect ALL unique UUID candidates matching selectedSpecies from pool + activeTarget + scannedUuid
-    int32_t candidates[kUuidCandidateCap + 2]{};
-    int candCount = 0;
-    auto pushUnique = [&](int32_t u) {
-        if (u == 0) return;
-        for (int k = 0; k < candCount; ++k) {
-            if (candidates[k] == u) return;
-        }
-        if (candCount < kUuidCandidateCap + 2) {
-            candidates[candCount++] = u;
-        }
-    };
-
-    int32_t activeTarget = g_activeSkillTargetUuid.load(std::memory_order_acquire);
-    pushUnique(activeTarget);
-    pushUnique(scannedUuid);
-
-    pthread_mutex_lock(&g_uuidPoolMutex);
-    for (int i = 0; i < kUuidCandidateCap; ++i) {
-        if (g_uuidPool[i].uuid != 0 &&
-            (g_uuidPool[i].species == selectedSpecies || g_uuidPool[i].species <= 0)) {
-            pushUnique(g_uuidPool[i].uuid);
-        }
-    }
-    pthread_mutex_unlock(&g_uuidPoolMutex);
-
-    if (!g_monsterPullEnabled.load(std::memory_order_acquire)) return;
-    if (candCount == 0) return;
-
-    static uint64_t lastSinglePullMs = 0;
-    if (lastSinglePullMs != 0 && (now - lastSinglePullMs) < 350ULL) return;
-    int pulledThisTick = 0;
-    for (int c = 0; c < candCount && pulledThisTick < 1; ++c) {
-        int32_t candUuid = candidates[c];
-        void* monsterObj = orig_MonsterMgr_findMonsterByUuid(reinterpret_cast<void*>(validMgr), candUuid);
-        uintptr_t mAddr = 0;
-        if (!is_valid_ptr(monsterObj, mAddr)) continue;
-
-        int32_t mUuid = *reinterpret_cast<const int32_t*>(mAddr + MONSTER_UUID_OFFSET);
-        int32_t mSpecies = *reinterpret_cast<const int32_t*>(mAddr + MONSTER_SPECIES_OFFSET);
-        int32_t mHp = *reinterpret_cast<const int32_t*>(mAddr + MONSTER_HP_OFFSET);
-        if (mUuid == 0 || mUuid != candUuid || mSpecies != selectedSpecies || mHp <= 0) continue;
-
-        float beforePos[3] = {0.0f, 0.0f, 0.0f};
-        std::memcpy(beforePos, reinterpret_cast<const void*>(mAddr + MONSTER_NEXT_POS_OFFSET), sizeof(beforePos));
-        if (!std::isfinite(beforePos[0]) || !std::isfinite(beforePos[1]) || !std::isfinite(beforePos[2])) continue;
-
-        float dx = tx - beforePos[0];
-        float dz = tz - beforePos[2];
-        if ((dx * dx + dz * dz) < (0.20f * 0.20f)) continue;
-
-        (void)ty;
-        float safeY = std::isfinite(beforePos[1]) ? beforePos[1] : ty;
-        float targetPos[3] = {tx, safeY, tz};
-        std::memcpy(reinterpret_cast<void*>(mAddr + MONSTER_NEXT_POS_OFFSET), targetPos, sizeof(targetPos));
-        if (orig_MonsterMgr_updateMonsterPos != nullptr) {
-            orig_MonsterMgr_updateMonsterPos(reinterpret_cast<void*>(validMgr), monsterObj, tx, safeY, tz);
-        }
-
-        mark_uuid_candidate_pulled(candUuid, now);
-        ++pulledThisTick;
-        int nextUsed = g_monsterPullWriteCount.fetch_add(1, std::memory_order_acq_rel) + 1;
-        if (nextUsed <= 40 || (nextUsed % 25) == 0) {
-            LOGI("MONSTER_PULL_ALL #%d src=pool[%d/%d] obj=0x%llx sp=%d uuid=%d hp=%d before=(%.2f,%.2f,%.2f) -> after=(%.2f,%.2f,%.2f)",
-                 nextUsed, c, candCount,
-                 static_cast<unsigned long long>(mAddr),
-                 mSpecies, mUuid, mHp,
-                 beforePos[0], beforePos[1], beforePos[2],
-                 targetPos[0], targetPos[1], targetPos[2]);
-        }
-    }
-
-    if (pulledThisTick > 0) {
-        lastSinglePullMs = now;
-        g_lastMonsterPullMs.store(now, std::memory_order_release);
-    }
-#else
-    (void)selectedSpecies;
-    (void)scannedUuid;
-    (void)tx;
-    (void)ty;
-    (void)tz;
-    (void)okPos;
-#endif
-}
-
 void syncMenuStateToGame() {
     MenuState snap{};
     {
@@ -1973,7 +1159,9 @@ void syncMenuStateToGame() {
         snap = g_menu;
     }
     g_loggedIn.store(snap.loggedIn, std::memory_order_release);
-    g_monsterPullEnabled.store(snap.monsterPullEnabled, std::memory_order_release);
+    g_skillDelayVal.store(snap.skillDelay, std::memory_order_release);
+    g_itemDelayVal.store(snap.itemDelay, std::memory_order_release);
+    g_castTimeVal.store(snap.noCastTime, std::memory_order_release);
 
     if (!snap.loggedIn) {
         g_playerIsFly.store(false, std::memory_order_release);
@@ -2006,218 +1194,17 @@ void syncMenuStateToGame() {
     static bool prevNoSkillMotion = false;
     if (snap.noSkillMotion != prevNoSkillMotion) {
         prevNoSkillMotion = snap.noSkillMotion;
-        LOGI("MENU noSkillMotion=%d skillDelay=%d noCast=%d",
+        LOGI("MENU noSkillMotion=%d skillDelay=%.2f itemDelay=%.2f castTime=%.2f",
              snap.noSkillMotion ? 1 : 0,
-             snap.skillDelay ? 1 : 0,
-             snap.noCastTime ? 1 : 0);
+             snap.skillDelay,
+             snap.itemDelay,
+             snap.noCastTime);
     }
     if (snap.multiSkill != g_prevMultiSkill) {
         g_prevMultiSkill = snap.multiSkill;
         int v = snap.multiSkill < 1 ? 1 : (snap.multiSkill > 5 ? 5 : snap.multiSkill);
         g_skillUseRepeat.store(v, std::memory_order_release);
     }
-    maybe_install_deferred_mob_hooks();
-    uint64_t remainMobMs = 0;
-    bool mobUnlocked = is_mob_feature_unlocked(&remainMobMs);
-    g_mobScannerEnabled.store(mobUnlocked && snap.mobScannerEnabled, std::memory_order_release);
-    {
-        int localSpecies[8] = {0};
-        char localLabels[8][48]{};
-        int cnt = 0;
-        int copyN = 0;
-        if (mobUnlocked) {
-            pthread_mutex_lock(&g_mobScanMutex);
-            cnt = g_detectedMobCount.load(std::memory_order_acquire);
-            copyN = cnt < 8 ? cnt : 8;
-            for (int i = 0; i < copyN; ++i) {
-                localSpecies[i] = g_detectedMobs[i].species;
-                if (g_detectedMobs[i].label[0] != '\0') {
-                    std::snprintf(localLabels[i], sizeof(localLabels[i]), "%s", g_detectedMobs[i].label);
-                } else {
-                    std::snprintf(localLabels[i], sizeof(localLabels[i]), "ID:%d", localSpecies[i]);
-                }
-            }
-            pthread_mutex_unlock(&g_mobScanMutex);
-        }
-
-        int idx = snap.selectedMobIdx;
-        if (idx < 0 || idx >= copyN) idx = 0;
-        int32_t pickedSpecies = (copyN > 0) ? localSpecies[idx] : -1;
-        int32_t prevPickedSp = g_selectedMobSpecies.exchange(pickedSpecies, std::memory_order_acq_rel);
-        if (prevPickedSp != pickedSpecies && pickedSpecies > 0) {
-            g_monsterPullWriteCount.store(0, std::memory_order_release);
-            g_lastMonsterPullMs.store(0, std::memory_order_release);
-        }
-
-        int32_t mobX = 0, mobZ = 0, mobUuid = 0;
-        bool hasMobCoords = false;
-        if (mobUnlocked && pickedSpecies > 0) {
-            pthread_mutex_lock(&g_mobScanMutex);
-            int curN = g_detectedMobCount.load(std::memory_order_acquire);
-            for (int i = 0; i < curN; ++i) {
-                if (g_detectedMobs[i].species == pickedSpecies) {
-                    mobX = g_detectedMobs[i].lastX;
-                    mobZ = g_detectedMobs[i].lastZ;
-                    mobUuid = g_detectedMobs[i].lastUuid;
-                    hasMobCoords = true;
-                    break;
-                }
-            }
-            pthread_mutex_unlock(&g_mobScanMutex);
-        }
-
-        if (mobUnlocked && pickedSpecies > 0 && mobUuid != 0 &&
-            g_detectedMobCount.load(std::memory_order_acquire) > 0 &&
-            localLabels[idx][0] == 'I' && localLabels[idx][1] == 'D' && localLabels[idx][2] == ':') {
-            uintptr_t mgrAddr = g_lastMonsterMgrInst.load(std::memory_order_acquire);
-            uintptr_t validMgr = 0;
-            if (orig_MonsterMgr_findMonsterByUuid != nullptr &&
-                is_valid_ptr(reinterpret_cast<void*>(mgrAddr), validMgr)) {
-                void* mObj = orig_MonsterMgr_findMonsterByUuid(reinterpret_cast<void*>(validMgr), mobUuid);
-                uintptr_t mAddr = 0;
-                if (is_valid_ptr(mObj, mAddr)) {
-                    char lbl[48]{};
-                    int32_t lv = (orig_Monster_getLv != nullptr) ? orig_Monster_getLv(mObj) : 0;
-                    build_monster_label(mObj, pickedSpecies, lv, lbl, sizeof(lbl));
-                    if (lbl[0] != '\0') {
-                        std::snprintf(localLabels[idx], sizeof(localLabels[idx]), "%s", lbl);
-                        pthread_mutex_lock(&g_mobScanMutex);
-                        int nCur = g_detectedMobCount.load(std::memory_order_acquire);
-                        for (int i = 0; i < nCur; ++i) {
-                            if (g_detectedMobs[i].species == pickedSpecies) {
-                                if (lv > 0) g_detectedMobs[i].level = lv;
-                                std::snprintf(g_detectedMobs[i].label, sizeof(g_detectedMobs[i].label), "%s", lbl);
-                                break;
-                            }
-                        }
-                        pthread_mutex_unlock(&g_mobScanMutex);
-                    }
-                }
-            }
-        }
-
-        float tx = 0.0f, ty = 0.0f, tz = 0.0f, yaw = 0.0f;
-        bool okPos = false;
-        static int lastLoggedProbeSeq = -1;
-        static bool pendingProbeAfterPlayer = false;
-        static int pendingProbeSeq = 0;
-        static int32_t pendingProbeSpecies = -1;
-
-        if (snap.mobProbeEnabled && snap.mobProbeSeq != lastLoggedProbeSeq) {
-            pendingProbeAfterPlayer = true;
-            pendingProbeSeq = snap.mobProbeSeq;
-            pendingProbeSpecies = pickedSpecies;
-        }
-
-        bool shouldLogProbe = false;
-        if (mobUnlocked) {
-            okPos = compute_two_step_front_pos(tx, ty, tz, yaw, 1.2f);
-            if (pickedSpecies > 0) {
-                maybe_pull_monster_next_pos_readonly_gated(pickedSpecies, mobUuid, tx, ty, tz, okPos);
-            }
-            static int32_t lastCalibArea = -1;
-            static int32_t lastCalibSpecies = -1;
-            int32_t curAreaCalib = g_lastAreaMgrId.load(std::memory_order_acquire);
-            if (hasMobCoords && pickedSpecies > 0 &&
-                (curAreaCalib != lastCalibArea || pickedSpecies != lastCalibSpecies)) {
-                lastCalibArea = curAreaCalib;
-                lastCalibSpecies = pickedSpecies;
-                float px = 0.0f, py = 0.0f, pz = 0.0f;
-                int posSrcTag = 0;
-                bool hasPlayerPos = false;
-                uintptr_t pAddr = 0;
-                if (is_valid_ptr(reinterpret_cast<void*>(g_lastPlayerInstance.load(std::memory_order_acquire)), pAddr)) {
-                    float np[3] = {0.0f, 0.0f, 0.0f};
-                    float mp[3] = {0.0f, 0.0f, 0.0f};
-                    std::memcpy(np, reinterpret_cast<const void*>(pAddr + PLAYER_NEXT_POS_OFFSET), sizeof(np));
-                    std::memcpy(mp, reinterpret_cast<const void*>(pAddr + PLAYER_MOVE_POINT_OFFSET), sizeof(mp));
-                    bool npZero = (!std::isfinite(np[0]) || !std::isfinite(np[1]) || !std::isfinite(np[2]) ||
-                                   (std::fabs(np[0]) < 0.001f && std::fabs(np[2]) < 0.001f));
-                    if (!npZero) {
-                        px = np[0]; py = np[1]; pz = np[2];
-                        posSrcTag = 258;
-                        hasPlayerPos = true;
-                    } else if (std::isfinite(mp[0]) && std::isfinite(mp[1]) && std::isfinite(mp[2])) {
-                        px = mp[0]; py = mp[1]; pz = mp[2];
-                        posSrcTag = 0xF8;
-                        hasPlayerPos = true;
-                    }
-                }
-                float ratioX = (hasPlayerPos && std::fabs(px) > 0.01f) ? (static_cast<float>(mobX) / px) : 0.0f;
-                float ratioZ = (hasPlayerPos && std::fabs(pz) > 0.01f) ? (static_cast<float>(mobZ) / pz) : 0.0f;
-                float yawWrapped = wrap_yaw_deg(yaw);
-                LOGI("MOB_CALIB area=%d species=%d uuid=%d mobXZ=(%d,%d) playerPos(0x%X)=(%.2f,%.2f,%.2f) okP=%d ratioXZ=(%.3f,%.3f) yaw=%.1f",
-                     curAreaCalib, static_cast<int>(pickedSpecies), static_cast<int>(mobUuid),
-                     mobX, mobZ, posSrcTag, px, py, pz, hasPlayerPos ? 1 : 0, ratioX, ratioZ, yawWrapped);
-            }
-            if (pendingProbeAfterPlayer) {
-                lastLoggedProbeSeq = pendingProbeSeq;
-                pendingProbeAfterPlayer = false;
-                shouldLogProbe = true;
-            }
-        }
-
-        {
-            MenuLock lock;
-            g_menu.detectedMobCount = cnt;
-            for (int i = 0; i < 8; ++i) {
-                g_menu.detectedMobSpecies[i] = (i < copyN) ? localSpecies[i] : 0;
-                if (i < copyN) {
-                    std::snprintf(g_menu.detectedMobLabels[i], sizeof(g_menu.detectedMobLabels[i]), "%s", localLabels[i]);
-                } else {
-                    g_menu.detectedMobLabels[i][0] = '\0';
-                }
-            }
-            g_menu.selectedMobIdx = (copyN > 0) ? idx : 0;
-            g_menu.selectedMobSpecies = pickedSpecies;
-            g_menu.mobTwoStepValid = okPos;
-            g_menu.mobTwoStepX = tx;
-            g_menu.mobTwoStepY = ty;
-            g_menu.mobTwoStepZ = tz;
-            g_menu.mobTwoStepYaw = yaw;
-            if (!mobUnlocked) {
-                if (!g_playerInstanceReady.load(std::memory_order_acquire)) {
-                    std::snprintf(g_menu.mobProbeStatus, sizeof(g_menu.mobProbeStatus),
-                                  "Pending Player...");
-                } else {
-                    std::snprintf(g_menu.mobProbeStatus, sizeof(g_menu.mobProbeStatus),
-                                  "Pending +%.1fs...", static_cast<double>(remainMobMs) / 1000.0);
-                }
-            } else if (shouldLogProbe) {
-                int32_t logSpecies = (pickedSpecies > 0) ? pickedSpecies : pendingProbeSpecies;
-                LOGI("MOB_PROBE_2STEP seq=%d area=%d species=%d ok=%d pos=(%.2f,%.2f,%.2f) yaw=%.1f (AFTER PLAYER +5s)",
-                     lastLoggedProbeSeq,
-                     g_lastAreaMgrId.load(std::memory_order_acquire),
-                     static_cast<int>(logSpecies),
-                     okPos ? 1 : 0, tx, ty, tz, yaw);
-                uintptr_t pAddr = 0;
-                if (is_valid_ptr(reinterpret_cast<void*>(g_lastPlayerInstance.load(std::memory_order_acquire)), pAddr)) {
-                    float movePt[3]  = {0.0f, 0.0f, 0.0f};
-                    float nextPos[3] = {0.0f, 0.0f, 0.0f};
-                    float prevPos[3] = {0.0f, 0.0f, 0.0f};
-                    float winPos[3]  = {0.0f, 0.0f, 0.0f};
-                    std::memcpy(movePt,  reinterpret_cast<const void*>(pAddr + PLAYER_MOVE_POINT_OFFSET), sizeof(movePt));
-                    std::memcpy(nextPos, reinterpret_cast<const void*>(pAddr + PLAYER_NEXT_POS_OFFSET), sizeof(nextPos));
-                    std::memcpy(prevPos, reinterpret_cast<const void*>(pAddr + PLAYER_PREV_WALK_POS_OFFSET), sizeof(prevPos));
-                    std::memcpy(winPos,  reinterpret_cast<const void*>(pAddr + OBJ3D_WIN_POS_OFFSET), sizeof(winPos));
-                    LOGI("MOB_POS_OFFSETS seq=%d F8=(%.2f,%.2f,%.2f) 258=(%.2f,%.2f,%.2f) 2AC=(%.2f,%.2f,%.2f) 60=(%.2f,%.2f,%.2f)",
-                         lastLoggedProbeSeq,
-                         movePt[0], movePt[1], movePt[2],
-                         nextPos[0], nextPos[1], nextPos[2],
-                         prevPos[0], prevPos[1], prevPos[2],
-                         winPos[0], winPos[1], winPos[2]);
-                }
-                LOGI("MOB_2STEP_PROBE_ONLY seq=%d area=%d species=%d target=(%.2f,%.2f) yaw=%.1f (0xF8 autowrite disabled)",
-                     lastLoggedProbeSeq,
-                     g_lastAreaMgrId.load(std::memory_order_acquire),
-                     static_cast<int>(logSpecies),
-                     tx, tz, yaw);
-                std::snprintf(g_menu.mobProbeStatus, sizeof(g_menu.mobProbeStatus),
-                              "Logged #%d (ID=%d)", lastLoggedProbeSeq, static_cast<int>(logSpecies));
-            }
-        }
-    }
-
     if (snap.bossLoop != g_prevBossLoop) {
         g_prevBossLoop = snap.bossLoop;
         g_bossLoopEnabled.store(snap.bossLoop, std::memory_order_release);
@@ -2594,248 +1581,6 @@ void flushQueuedChangeAreaOnMainThread() {
     call_client_socket_change_area(areaID, warpX, warpZ);
 }
 
-namespace rva_audit {
-struct AuditSlot {
-    const char* tag;
-    uintptr_t rva;
-    void* orig = nullptr;
-    std::atomic<uint64_t> count{0};
-    std::atomic<int64_t> last_ms{0};
-};
-
-static int64_t now_ms() {
-    using namespace std::chrono;
-    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
-}
-
-template <size_t Idx>
-static void audit_entry(void* a0, void* a1, void* a2, void* a3);
-
-static AuditSlot g_slots[] = {
-    {"RecvMonsterFromAttack", kRvaAudit_RecvMonsterFromAttack},
-    {"RecvSkillUse", kRvaAudit_RecvSkillUse},
-    {"RecvHpMpChange", kRvaAudit_RecvHpMpChange},
-    {"ClientSocketSetError", kRvaAudit_ClientSocketSetError},
-    {"ShowSkillFailedLog", kRvaAudit_ShowSkillFailedLog},
-    {"BattleLogAddDealDmg", kRvaAudit_BattleLogAddDealDmg},
-    {"ExecuteSkillInRange",   0x233F648},
-    {"PlayerSkillUse",        0x22DF714},
-};
-
-template <size_t Idx>
-static void audit_entry(void* a0, void* a1, void* a2, void* a3) {
-    auto& s = g_slots[Idx];
-    uint64_t n = s.count.fetch_add(1, std::memory_order_relaxed) + 1;
-    int64_t t = now_ms();
-    int64_t prev = s.last_ms.load(std::memory_order_relaxed);
-    if (n <= 5 || (t - prev) >= 500) {
-        s.last_ms.store(t, std::memory_order_relaxed);
-        uintptr_t a3_val = 0;
-        int has_a3_val = 0;
-        if (Idx == 4 && a3 != nullptr) {
-            uintptr_t addr = reinterpret_cast<uintptr_t>(a3);
-            if ((addr & 0x3) == 0 && addr > 0x10000) {
-                a3_val = static_cast<uintptr_t>(*reinterpret_cast<int32_t*>(a3));
-                has_a3_val = 1;
-            }
-        }
-        if (Idx == 1 && a2 != nullptr) {
-            uintptr_t paddr = reinterpret_cast<uintptr_t>(a2);
-            if (paddr > 0x10000) {
-                int8_t res = *reinterpret_cast<const int8_t*>(paddr + 0x10);
-                __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
-                    "[RecvSkillUse pkt+0x10 result=%d]", static_cast<int>(res));
-            }
-        }
-        if (has_a3_val) {
-            __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
-                "[%s #%llu] a0=%p a1=%p a2=%p a3=%p *a3=%d",
-                s.tag, (unsigned long long)n, a0, a1, a2, a3, static_cast<int32_t>(a3_val));
-        } else {
-            __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
-                "[%s #%llu] a0=%p a1=%p a2=%p a3=%p",
-                s.tag, (unsigned long long)n, a0, a1, a2, a3);
-        }
-    }
-    using Fn = void(*)(void*, void*, void*, void*);
-    if (s.orig) {
-        reinterpret_cast<Fn>(s.orig)(a0, a1, a2, a3);
-    }
-}
-
-
-namespace {
-using CalcSkillRangeFn = int (*)(void* instance, void* skl, int targetSize);
-static CalcSkillRangeFn orig_CalcSkillRange = nullptr;
-static std::atomic<uint64_t> g_calcRangeCalls{0};
-static std::atomic<int64_t> g_calcRangeLastLogMs{0};
-
-
-using CheckSkillUseConditionFn = bool (*)(void* instance, void* skl, int t, int* itemRequiredForSkill);
-static CheckSkillUseConditionFn orig_CheckSkillUseCondition = nullptr;
-static std::atomic<uint64_t> g_condCalls{0};
-static std::atomic<int64_t> g_condLastLogMs{0};
-
-static bool hook_CheckSkillUseCondition(void* instance, void* skl, int t, int* itemRequiredForSkill) {
-    bool ret = orig_CheckSkillUseCondition ? orig_CheckSkillUseCondition(instance, skl, t, itemRequiredForSkill) : false;
-    int reqItem = (itemRequiredForSkill != nullptr) ? *itemRequiredForSkill : -1;
-    bool pullOn = g_monsterPullEnabled.load(std::memory_order_acquire);
-
-    uint64_t n = g_condCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    int64_t now = now_ms();
-    int64_t prev = g_condLastLogMs.load(std::memory_order_relaxed);
-    if (n <= 10 || !ret || (now - prev) >= 500) {
-        g_condLastLogMs.store(now, std::memory_order_relaxed);
-        __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
-            "[CheckSkillUseCondition #%llu] ret=%d pull=%d skl=%p t=%d reqItem=%d",
-            static_cast<unsigned long long>(n), ret ? 1 : 0, pullOn ? 1 : 0, skl, t, reqItem);
-    }
-    return ret;
-}
-
-using CheckIsSkillUseableMsgFn = bool (*)(void* instance, int skillID, int skillLv);
-static CheckIsSkillUseableMsgFn orig_CheckIsSkillUseableMsg = nullptr;
-static std::atomic<uint64_t> g_useMsgCalls{0};
-static std::atomic<int64_t> g_useMsgLastLogMs{0};
-
-static bool hook_CheckIsSkillUseableMsg(void* instance, int skillID, int skillLv) {
-    bool ret = orig_CheckIsSkillUseableMsg ? orig_CheckIsSkillUseableMsg(instance, skillID, skillLv) : false;
-    bool pullOn = g_monsterPullEnabled.load(std::memory_order_acquire);
-
-    uint64_t n = g_useMsgCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    int64_t now = now_ms();
-    int64_t prev = g_useMsgLastLogMs.load(std::memory_order_relaxed);
-    if (n <= 10 || !ret || (now - prev) >= 500) {
-        g_useMsgLastLogMs.store(now, std::memory_order_relaxed);
-        __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
-            "[CheckIsSkillUseableMsg #%llu] ret=%d pull=%d skillID=0x%x(%d) lv=%d",
-            static_cast<unsigned long long>(n), ret ? 1 : 0, pullOn ? 1 : 0,
-            static_cast<unsigned int>(skillID), skillID, skillLv);
-    }
-    return ret;
-}
-
-
-// Removed failing TxSkillUse (0x221A1E4) DobbyHook (ret=-1)
-// Exact dump.cs signature for 0x221A628:
-// public void SkillUseWithData(short skillID, sbyte skillLv, int targetUUID, sbyte targetKind, int data)
-using SkillUseWithDataFn = void (*)(void* instance, int16_t skillID, int8_t skillLv, int32_t targetUUID, int8_t targetKind, int32_t data);
-static SkillUseWithDataFn orig_SkillUseWithData = nullptr;
-static std::atomic<uint64_t> g_suwdCalls{0};
-static std::atomic<int64_t> g_suwdLastLogMs{0};
-
-static void hook_SkillUseWithData(void* instance, int16_t skillID, int8_t skillLv, int32_t targetUUID, int8_t targetKind, int32_t data) {
-    bool pullOn = g_monsterPullEnabled.load(std::memory_order_acquire);
-    uint64_t n = g_suwdCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    int64_t now = now_ms();
-    int64_t prev = g_suwdLastLogMs.load(std::memory_order_relaxed);
-    if (n <= 20 || (now - prev) >= 250) {
-        g_suwdLastLogMs.store(now, std::memory_order_relaxed);
-        __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
-            "[SkillUseWithData #%llu] pull=%d skillID=0x%x(%d) lv=%d uuid=0x%x(%d) kind=%d data=%d",
-            static_cast<unsigned long long>(n), pullOn ? 1 : 0,
-            static_cast<unsigned int>(static_cast<uint16_t>(skillID)), static_cast<int>(skillID),
-            static_cast<int>(skillLv),
-            static_cast<unsigned int>(targetUUID), static_cast<int>(targetUUID),
-            static_cast<int>(targetKind), static_cast<int>(data));
-    }
-    if (orig_SkillUseWithData) orig_SkillUseWithData(instance, skillID, skillLv, targetUUID, targetKind, data);
-}
-
-// Exact dump.cs signature for 0x2344260:
-// private void ShowSkillUseFailedLog(Skill skl, int itemRequiredForSkill)
-using ShowSkillUseFailedLogFn = void (*)(void* instance, void* skl, int32_t itemRequiredForSkill);
-static ShowSkillUseFailedLogFn orig_ShowSkillUseFailedLog = nullptr;
-static std::atomic<uint64_t> g_failLogCalls{0};
-
-static void hook_ShowSkillUseFailedLog(void* instance, void* skl, int32_t itemRequiredForSkill) {
-    bool pullOn = g_monsterPullEnabled.load(std::memory_order_acquire);
-    uint64_t n = g_failLogCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
-        "[ShowSkillUseFailedLog #%llu] pull=%d skl=%p reqItem=%d",
-        static_cast<unsigned long long>(n), pullOn ? 1 : 0, skl, static_cast<int>(itemRequiredForSkill));
-    if (orig_ShowSkillUseFailedLog) orig_ShowSkillUseFailedLog(instance, skl, itemRequiredForSkill);
-}
-
-static int hook_CalcSkillRange(void* instance, void* skl, int targetSize) {
-    int baseRange = orig_CalcSkillRange ? orig_CalcSkillRange(instance, skl, targetSize) : 0;
-    bool pullOn = g_monsterPullEnabled.load(std::memory_order_acquire);
-    int outRange = baseRange;
-    // Restored to pure passthrough (range boost did not fix skill failure)
-    (void)pullOn;
-
-    uint64_t n = g_calcRangeCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    int64_t t = now_ms();
-    int64_t prev = g_calcRangeLastLogMs.load(std::memory_order_relaxed);
-    if (n <= 5 || (t - prev) >= 500) {
-        g_calcRangeLastLogMs.store(t, std::memory_order_relaxed);
-        __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
-            "[CalcSkillRange #%llu] a0=%p a1=%p a2=0x%x pull=%d base=%d out=%d",
-            static_cast<unsigned long long>(n), instance, skl,
-            static_cast<unsigned int>(targetSize), pullOn ? 1 : 0, baseRange, outRange);
-    }
-    return outRange;
-}
-} // namespace
-
-template <size_t... Is>
-static void install_impl(uintptr_t base, std::index_sequence<Is...>) {
-    (void)std::initializer_list<int>{([&]() {
-        auto& s = g_slots[Is];
-        void* target = reinterpret_cast<void*>(base + s.rva);
-        int ret = DobbyHook(target,
-            reinterpret_cast<void*>(&audit_entry<Is>), &s.orig);
-        __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
-            "hook %s rva=0x%llx ret=%d orig=%p",
-            s.tag, (unsigned long long)s.rva, ret, s.orig);
-    }(), 0)...};
-}
-
-static void install(uintptr_t base) {
-    install_impl(base, std::make_index_sequence<sizeof(g_slots)/sizeof(g_slots[0])>{});
-    uintptr_t calcVa = base + kRvaAudit_CalcSkillRange;
-    int retCalc = DobbyHook(reinterpret_cast<void*>(calcVa),
-                            reinterpret_cast<void*>(hook_CalcSkillRange),
-                            reinterpret_cast<void**>(reinterpret_cast<void*>(&orig_CalcSkillRange)));
-    __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
-        "DobbyHook CalcSkillRange va=0x%llx ret=%d orig=%p",
-        static_cast<unsigned long long>(calcVa), retCalc, orig_CalcSkillRange);
-
-    uintptr_t condVa = base + kRvaAudit_CheckSkillCondition;
-    int retCond = DobbyHook(reinterpret_cast<void*>(condVa),
-                            reinterpret_cast<void*>(hook_CheckSkillUseCondition),
-                            reinterpret_cast<void**>(reinterpret_cast<void*>(&orig_CheckSkillUseCondition)));
-    __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
-        "DobbyHook CheckSkillUseCondition va=0x%llx ret=%d orig=%p",
-        static_cast<unsigned long long>(condVa), retCond, orig_CheckSkillUseCondition);
-
-    uintptr_t useMsgVa = base + 0x234211C;
-    int retUseMsg = DobbyHook(reinterpret_cast<void*>(useMsgVa),
-                              reinterpret_cast<void*>(hook_CheckIsSkillUseableMsg),
-                              reinterpret_cast<void**>(reinterpret_cast<void*>(&orig_CheckIsSkillUseableMsg)));
-    __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
-        "DobbyHook CheckIsSkillUseableMsg va=0x%llx ret=%d orig=%p",
-        static_cast<unsigned long long>(useMsgVa), retUseMsg, orig_CheckIsSkillUseableMsg);
-
-    uintptr_t suwdVa = base + 0x221A628;
-    int retSuwd = DobbyHook(reinterpret_cast<void*>(suwdVa),
-                            reinterpret_cast<void*>(hook_SkillUseWithData),
-                            reinterpret_cast<void**>(reinterpret_cast<void*>(&orig_SkillUseWithData)));
-    __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
-        "DobbyHook SkillUseWithData va=0x%llx ret=%d orig=%p",
-        static_cast<unsigned long long>(suwdVa), retSuwd, orig_SkillUseWithData);
-
-    uintptr_t failLogVa = base + 0x2344260;
-    int retFailLog = DobbyHook(reinterpret_cast<void*>(failLogVa),
-                               reinterpret_cast<void*>(hook_ShowSkillUseFailedLog),
-                               reinterpret_cast<void**>(reinterpret_cast<void*>(&orig_ShowSkillUseFailedLog)));
-    __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
-        "DobbyHook ShowSkillUseFailedLog va=0x%llx ret=%d orig=%p",
-        static_cast<unsigned long long>(failLogVa), retFailLog, orig_ShowSkillUseFailedLog);
-
-}
-} // namespace rva_audit
-
 void* gameHookThread(void*) {
     while (!isLibraryLoaded(kTargetLibName)) {
         sleep(1);
@@ -2846,25 +1591,6 @@ void* gameHookThread(void*) {
 
 #if defined(__aarch64__)
     if (base) {
-        orig_MonsterMgr_findMonsterByUuid =
-            reinterpret_cast<MonsterMgr_findByUuid_fn>(base + kRvaMonsterMgrFindByUuid);
-        orig_MonsterMgr_updateMonsterPos =
-            reinterpret_cast<MonsterMgr_updatePos_fn>(base + kRvaMonsterMgrUpdatePos);
-        orig_Monster_getKeyName =
-            reinterpret_cast<Il2CppStrFn>(base + kRvaMonsterGetKeyName);
-        orig_Monster_getLv =
-            reinterpret_cast<Il2CppIntFn>(base + kRvaMonsterGetLv);
-        orig_Monster_getSpecies =
-            reinterpret_cast<Il2CppIntFn>(base + kRvaMonsterGetSpecies);
-        orig_Monster_getUUID =
-            reinterpret_cast<Il2CppIntFn>(base + kRvaMonsterGetUUID);
-        orig_Monster_getHP =
-            reinterpret_cast<Il2CppIntFn>(base + kRvaMonsterGetHP);
-        LOGI("Resolved MonsterManager.findMonsterByUUID va=0x%llx getKeyName=0x%llx getLv=0x%llx",
-             static_cast<unsigned long long>(base + kRvaMonsterMgrFindByUuid),
-             static_cast<unsigned long long>(base + kRvaMonsterGetKeyName),
-             static_cast<unsigned long long>(base + kRvaMonsterGetLv));
-
         int retGetInst = DobbyHook(reinterpret_cast<void*>(base + kRvaPlayerGetInstance),
                                    reinterpret_cast<void*>(hook_Player_get_Instance),
                                    reinterpret_cast<void**>(&orig_Player_get_Instance));
@@ -2889,21 +1615,6 @@ void* gameHookThread(void*) {
                                reinterpret_cast<void*>(hook_SkillUse),
                                reinterpret_cast<void**>(&orig_SkillUse));
         LOGI("DobbyHook SkillUse ret=%d", retSkl);
-
-        int retPSkill = DobbyHook(reinterpret_cast<void*>(base + kRvaPlayerSkillUse),
-                                  reinterpret_cast<void*>(hook_Player_skillUse),
-                                  reinterpret_cast<void**>(&orig_Player_skillUse));
-        LOGI("DobbyHook Player.skillUse ret=%d", retPSkill);
-
-        int retSkillPrep = DobbyHook(reinterpret_cast<void*>(base + kRvaUseNativeSkillPrep),
-                                     reinterpret_cast<void*>(hook_UseNativeSkillPrep),
-                                     reinterpret_cast<void**>(&orig_UseNativeSkillPrep));
-        LOGI("DobbyHook UseNativeSkillPreparation ret=%d", retSkillPrep);
-
-        int retSetTarget = DobbyHook(reinterpret_cast<void*>(base + kRvaSetTargetUuid),
-                                     reinterpret_cast<void*>(hook_setTargetUuid),
-                                     reinterpret_cast<void**>(&orig_setTargetUuid));
-        LOGI("DobbyHook setTargetUuid ret=%d", retSetTarget);
 
         int retItemDelay = DobbyHook(reinterpret_cast<void*>(base + kRvaSetItemDelay),
                                      reinterpret_cast<void*>(hook_setItemDelay),
@@ -3051,20 +1762,11 @@ void* gameHookThread(void*) {
 int retOnlyPktImp = DobbyHook(reinterpret_cast<void*>(base + kRvaClientOnlyPacketImport),
                                       reinterpret_cast<void*>(hook_ClientOnlyChangeAreaPacketImport),
                                       reinterpret_cast<void**>(&orig_ClientOnlyChangeAreaPacketImport));
-    __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT", "skipping ResolveMonsterTarget (0x233FCE0) hook for crash isolation");
-    __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT", "SKILL_HOOK_PASSTHROUGH=%d", g_skillHookPassthrough.load(std::memory_order_acquire) ? 1 : 0);
-    __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT", "BASIC_ATTACK_AUDIT_READY (multi_attack_untouched)");
-    rva_audit::install(base);
         LOGI("DobbyHook [WARP_AUDIT] ClientOnlyChangeAreaPacket.Import ret=%d", retOnlyPktImp);
 #else
         LOGI("WARP_AUDIT_PROBE_MODE=0 (disabled)");
 #endif
     }
-#endif
-#if MOB_SCANNER_SAFE_PROBE_MODE == 1
-        LOGI("MOB_SCANNER_SAFE_PROBE_MODE=1 (updateMonsterData deferred until Player +5000ms; getInstance unhooked)");
-#else
-        LOGI("MOB_SCANNER_SAFE_PROBE_MODE=0 (disabled)");
 #endif
     LOGI("Game hooks done");
     return nullptr;
