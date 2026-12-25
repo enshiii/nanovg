@@ -1935,9 +1935,8 @@ static void maybe_pull_monster_next_pos_readonly_gated(int32_t selectedSpecies, 
         float safeY = std::isfinite(beforePos[1]) ? beforePos[1] : ty;
         float targetPos[3] = {tx, safeY, tz};
         std::memcpy(reinterpret_cast<void*>(mAddr + MONSTER_NEXT_POS_OFFSET), targetPos, sizeof(targetPos));
-        if (orig_MonsterMgr_updateMonsterPos != nullptr) {
-            orig_MonsterMgr_updateMonsterPos(reinterpret_cast<void*>(validMgr), monsterObj, tx, safeY, tz);
-        }
+        // Disabled orig_MonsterMgr_updateMonsterPos for A/B testing against m_nextPosition write
+        (void)orig_MonsterMgr_updateMonsterPos;
 
         mark_uuid_candidate_pulled(candUuid, now);
         ++pulledThisTick;
