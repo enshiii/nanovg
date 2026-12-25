@@ -238,9 +238,9 @@ std::atomic<int32_t> g_lastIslandAreaId{-1};
 
 std::atomic<int> g_monsterAttackRepeat{1};
 std::atomic<int> g_skillUseRepeat{1};
-std::atomic<float> g_skillDelayVal{1.0f};   // 1.0 = normal, 0.0 = no delay
-std::atomic<float> g_itemDelayVal{1.0f};    // 1.0 = normal, 0.0 = no delay
-std::atomic<float> g_castTimeVal{1.0f};     // 1.0 = normal, 0.0 = no cast time
+std::atomic<bool> g_skillDelayEnabled{false};
+std::atomic<bool> g_itemDelayEnabled{false};
+std::atomic<bool> g_noCastTimeEnabled{false};
 
 std::atomic<bool> g_bossLoopEnabled{false};
 std::atomic<bool> g_bossDeadPending{false};
@@ -919,8 +919,7 @@ void hook_SkillUse(void* instance, int16_t skillID, int8_t skillLv, int32_t targ
 }
 
 void hook_setItemDelay(void* instance, int type) {
-    float val = g_itemDelayVal.load(std::memory_order_acquire);
-    if (isLoggedInAtomic() && val <= 0.001f) {
+    if (isLoggedInAtomic() && g_itemDelayEnabled.load(std::memory_order_acquire)) {
         return;
     }
     if (orig_setItemDelay != nullptr) {
@@ -928,49 +927,28 @@ void hook_setItemDelay(void* instance, int type) {
     }
 }
 
-static inline float get_effective_skill_delay_mult() {
-    float mult = g_skillDelayVal.load(std::memory_order_acquire);
-    if (!std::isfinite(mult)) mult = 1.0f;
-    return std::clamp(mult, 0.0f, 1.0f);
-}
-
-static inline float safe_scale_delay(float base, float mult) {
-    if (!std::isfinite(base)) return 0.0f;
-    if (!std::isfinite(mult)) return base;
-    mult = std::clamp(mult, 0.0f, 1.0f);
-    if (mult <= 0.001f) return 0.0f;
-    if (mult >= 0.999f) return base;
-    float out = base * mult;
-    return std::isfinite(out) ? out : 0.0f;
-}
-
 float hook_getDelayTime(void* instance) {
-    float mult = get_effective_skill_delay_mult();
-    if (isLoggedInAtomic() && mult <= 0.001f) {
-        // Temporarily commented out for isolation test:
-        // if (orig_Player_ResetSkillDelay != nullptr) {
-        //     void* p = resolve_player_instance();
-        //     if (p != nullptr) orig_Player_ResetSkillDelay(p);
-        // }
+    if (isLoggedInAtomic() && g_skillDelayEnabled.load(std::memory_order_acquire)) {
+        if (orig_Player_ResetSkillDelay != nullptr) {
+            void* p = resolve_player_instance();
+            if (p != nullptr) orig_Player_ResetSkillDelay(p);
+        }
         return 0.0f;
     }
-    float base = (orig_getDelayTime != nullptr) ? orig_getDelayTime(instance) : 0.0f;
-    if (!isLoggedInAtomic()) return base;
-    return safe_scale_delay(base, mult);
+    return (orig_getDelayTime != nullptr) ? orig_getDelayTime(instance) : 0.0f;
 }
 
 float hook_CalcDelayTime(void* instance) {
-    float mult = get_effective_skill_delay_mult();
-    if (isLoggedInAtomic() && mult <= 0.001f) {
+    if (isLoggedInAtomic() && g_skillDelayEnabled.load(std::memory_order_acquire)) {
         return 0.0f;
     }
-    float base = (orig_CalcDelayTime != nullptr) ? orig_CalcDelayTime(instance) : 0.0f;
-    if (!isLoggedInAtomic()) return base;
-    return safe_scale_delay(base, mult);
+    return (orig_CalcDelayTime != nullptr) ? orig_CalcDelayTime(instance) : 0.0f;
 }
 
 float hook_CommonCalcSkillDelayTime(void* instance) {
-    // Temporarily commented out for isolation test (passthrough)
+    if (isLoggedInAtomic() && g_skillDelayEnabled.load(std::memory_order_acquire)) {
+        return 0.0f;
+    }
     return (orig_CommonCalcSkillDelayTime != nullptr) ? orig_CommonCalcSkillDelayTime(instance) : 0.0f;
 }
 
@@ -982,7 +960,7 @@ int hook_getSkillMotion(void* instance, int skillID) {
     {
         MenuLock lock;
         noMotion = g_menu.loggedIn && g_menu.noSkillMotion;
-        skillDelayOn = g_menu.loggedIn && (g_menu.skillDelay <= 0.001f);
+        skillDelayOn = g_menu.loggedIn && g_menu.skillDelay;
     }
     if (noMotion) {
         int n = motionLogs.fetch_add(1, std::memory_order_relaxed);
@@ -1015,15 +993,8 @@ int hook_getCastTime(void* instance, void* skill, int useSspd) {
         origVal = orig_getCastTime(instance, skill, useSspd);
     }
 
-    bool loggedIn = isLoggedInAtomic();
-    float castMult = g_castTimeVal.load(std::memory_order_acquire);
-    bool active = loggedIn && (castMult < 0.999f);
-    int outVal = origVal;
-    if (loggedIn && origVal > 0 && std::isfinite(castMult)) {
-        float c = std::clamp(castMult, 0.0f, 1.0f);
-        if (c <= 0.001f) outVal = 0;
-        else if (c < 0.999f) outVal = static_cast<int>(static_cast<float>(origVal) * c);
-    }
+    bool active = isLoggedInAtomic() && g_noCastTimeEnabled.load(std::memory_order_acquire);
+    int outVal = (active && origVal > 0) ? 0 : origVal;
 
     uint64_t prevLog = lastLogMs.load(std::memory_order_relaxed);
     if (seq <= 25 || (now - prevLog) >= 250ULL || (active && origVal > 0 && (now - prevLog) >= 100ULL)) {
@@ -1046,35 +1017,21 @@ int hook_getCastTime(void* instance, void* skill, int useSspd) {
 }
 
 bool hook_Player_IsCasting(void* instance) {
-    static std::atomic<uint64_t> seq{0};
-    static std::atomic<uint64_t> lastLogMs{0};
-    bool val = orig_Player_IsCasting ? orig_Player_IsCasting(instance) : false;
-    uint64_t n = seq.fetch_add(1, std::memory_order_relaxed) + 1;
-    uint64_t now = nowMonotonicMs();
-    uint64_t prev = lastLogMs.load(std::memory_order_relaxed);
-    bool noCast = isLoggedInAtomic() && (g_castTimeVal.load(std::memory_order_acquire) <= 0.001f);
-    if (n <= 12 || (now - prev) >= 400ULL) {
-        lastLogMs.store(now, std::memory_order_relaxed);
-        LOGI("CAST_UI_AUDIT Player.IsCasting seq=%llu inst=%p -> %d noCast=%d area=%d",
-             static_cast<unsigned long long>(n), instance, val ? 1 : 0,
-             noCast ? 1 : 0,
-             g_lastAreaMgrId.load(std::memory_order_acquire));
+    bool noCast = isLoggedInAtomic() && g_noCastTimeEnabled.load(std::memory_order_acquire);
+    if (noCast) {
+        return false;
     }
-    return val;
+    return orig_Player_IsCasting ? orig_Player_IsCasting(instance) : false;
 }
 
 void hook_Player_UpdateCasting(void* instance) {
-    static std::atomic<uint64_t> seq{0};
-    static std::atomic<uint64_t> lastLogMs{0};
-    uint64_t n = seq.fetch_add(1, std::memory_order_relaxed) + 1;
-    uint64_t now = nowMonotonicMs();
-    bool noCast = isLoggedInAtomic() && (g_castTimeVal.load(std::memory_order_acquire) <= 0.001f);
-    if (n <= 12 || (now - lastLogMs.load(std::memory_order_relaxed)) >= 500ULL) {
-        lastLogMs.store(now, std::memory_order_relaxed);
-        LOGI("CAST_UI_AUDIT Player.UpdateCasting seq=%llu inst=%p noCast=%d area=%d",
-             static_cast<unsigned long long>(n), instance,
-             noCast ? 1 : 0,
-             g_lastAreaMgrId.load(std::memory_order_acquire));
+    if (isLoggedInAtomic()) {
+        if (g_skillDelayEnabled.load(std::memory_order_acquire) && orig_Player_ResetSkillDelay != nullptr) {
+            orig_Player_ResetSkillDelay(instance);
+        }
+        if (g_noCastTimeEnabled.load(std::memory_order_acquire) && orig_Player_ResetSkillCast != nullptr) {
+            orig_Player_ResetSkillCast(instance);
+        }
     }
     if (orig_Player_UpdateCasting) orig_Player_UpdateCasting(instance);
 }
@@ -1098,7 +1055,19 @@ int hook_BarMgr_getbarDraw(void* instance) {
 }
 
 void hook_Player_ResetSkillDelay(void* instance) {
-    // Temporarily commented out for isolation test (passthrough)
+    static std::atomic<uint64_t> seq{0};
+    static std::atomic<uint64_t> lastLogMs{0};
+    uint64_t n = seq.fetch_add(1, std::memory_order_relaxed) + 1;
+    uint64_t now = nowMonotonicMs();
+    bool skillDelayOn = isLoggedInAtomic() && g_skillDelayEnabled.load(std::memory_order_acquire);
+    bool noCast = isLoggedInAtomic() && g_noCastTimeEnabled.load(std::memory_order_acquire);
+    if (n <= 15 || (now - lastLogMs.load(std::memory_order_relaxed)) >= 400ULL) {
+        lastLogMs.store(now, std::memory_order_relaxed);
+        LOGI("CAST_RESET_AUDIT Player.ResetSkillDelay seq=%llu inst=%p skillDelay=%d noCast=%d area=%d",
+             static_cast<unsigned long long>(n), instance,
+             skillDelayOn ? 1 : 0, noCast ? 1 : 0,
+             g_lastAreaMgrId.load(std::memory_order_acquire));
+    }
     if (orig_Player_ResetSkillDelay) orig_Player_ResetSkillDelay(instance);
 }
 
@@ -1107,8 +1076,8 @@ void hook_Player_ResetSkillCast(void* instance) {
     static std::atomic<uint64_t> lastLogMs{0};
     uint64_t n = seq.fetch_add(1, std::memory_order_relaxed) + 1;
     uint64_t now = nowMonotonicMs();
-    bool skillDelayOn = isLoggedInAtomic() && (g_skillDelayVal.load(std::memory_order_acquire) <= 0.001f);
-    bool noCast = isLoggedInAtomic() && (g_castTimeVal.load(std::memory_order_acquire) <= 0.001f);
+    bool skillDelayOn = isLoggedInAtomic() && g_skillDelayEnabled.load(std::memory_order_acquire);
+    bool noCast = isLoggedInAtomic() && g_noCastTimeEnabled.load(std::memory_order_acquire);
     if (n <= 15 || (now - lastLogMs.load(std::memory_order_relaxed)) >= 400ULL) {
         lastLogMs.store(now, std::memory_order_relaxed);
         LOGI("CAST_RESET_AUDIT Player.ResetSkillCast seq=%llu inst=%p skillDelay=%d noCast=%d area=%d",
@@ -1123,13 +1092,13 @@ int hook_Player_getDelayBarDraw(void* instance) {
     static std::atomic<uint64_t> seq{0};
     static std::atomic<uint64_t> lastLogMs{0};
     int val = orig_Player_getDelayBarDraw ? orig_Player_getDelayBarDraw(instance) : 0;
-    if (isLoggedInAtomic() && get_effective_skill_delay_mult() <= 0.001f) {
+    if (isLoggedInAtomic() && g_skillDelayEnabled.load(std::memory_order_acquire)) {
         val = 0;
     }
     uint64_t n = seq.fetch_add(1, std::memory_order_relaxed) + 1;
     uint64_t now = nowMonotonicMs();
-    bool skillDelayOn = isLoggedInAtomic() && (g_skillDelayVal.load(std::memory_order_acquire) <= 0.001f);
-    bool noCast = isLoggedInAtomic() && (g_castTimeVal.load(std::memory_order_acquire) <= 0.001f);
+    bool skillDelayOn = isLoggedInAtomic() && g_skillDelayEnabled.load(std::memory_order_acquire);
+    bool noCast = isLoggedInAtomic() && g_noCastTimeEnabled.load(std::memory_order_acquire);
     if (n <= 15 || (now - lastLogMs.load(std::memory_order_relaxed)) >= 800ULL) {
         lastLogMs.store(now, std::memory_order_relaxed);
         LOGI("DELAY_BAR_AUDIT Player.getDelayBarDraw #%llu inst=%p val=%d skillDelay=%d noCast=%d area=%d",
@@ -1167,12 +1136,9 @@ void syncMenuStateToGame() {
         snap = g_menu;
     }
     g_loggedIn.store(snap.loggedIn, std::memory_order_release);
-    float sd = std::isfinite(snap.skillDelay) ? std::clamp(snap.skillDelay, 0.0f, 1.0f) : 1.0f;
-    float id = std::isfinite(snap.itemDelay)  ? std::clamp(snap.itemDelay,  0.0f, 1.0f) : 1.0f;
-    float ct = std::isfinite(snap.noCastTime) ? std::clamp(snap.noCastTime, 0.0f, 1.0f) : 1.0f;
-    g_skillDelayVal.store(sd, std::memory_order_release);
-    g_itemDelayVal.store(id, std::memory_order_release);
-    g_castTimeVal.store(ct, std::memory_order_release);
+    g_skillDelayEnabled.store(snap.skillDelay, std::memory_order_release);
+    g_itemDelayEnabled.store(snap.itemDelay, std::memory_order_release);
+    g_noCastTimeEnabled.store(snap.noCastTime, std::memory_order_release);
 
     if (!snap.loggedIn) {
         g_playerIsFly.store(false, std::memory_order_release);
@@ -1205,11 +1171,11 @@ void syncMenuStateToGame() {
     static bool prevNoSkillMotion = false;
     if (snap.noSkillMotion != prevNoSkillMotion) {
         prevNoSkillMotion = snap.noSkillMotion;
-        LOGI("MENU noSkillMotion=%d skillDelay=%.2f itemDelay=%.2f castTime=%.2f",
+        LOGI("MENU noSkillMotion=%d skillDelay=%d itemDelay=%d noCast=%d",
              snap.noSkillMotion ? 1 : 0,
-             snap.skillDelay,
-             snap.itemDelay,
-             snap.noCastTime);
+             snap.skillDelay ? 1 : 0,
+             snap.itemDelay ? 1 : 0,
+             snap.noCastTime ? 1 : 0);
     }
     if (snap.multiSkill != g_prevMultiSkill) {
         g_prevMultiSkill = snap.multiSkill;
@@ -1646,11 +1612,10 @@ void* gameHookThread(void*) {
                                      reinterpret_cast<void**>(&orig_CalcDelayTime));
         LOGI("DobbyHook CalcDelayTime ret=%d", retCalcDelay);
 
-        // Temporarily commented out for isolation test:
-        // int retCommonDelay = DobbyHook(reinterpret_cast<void*>(base + kRvaCommonCalcSkillDelayTime),
-        //                                reinterpret_cast<void*>(hook_CommonCalcSkillDelayTime),
-        //                                reinterpret_cast<void**>(&orig_CommonCalcSkillDelayTime));
-        // LOGI("DobbyHook CommonCalculateSkillDelayTime ret=%d", retCommonDelay);
+        int retCommonDelay = DobbyHook(reinterpret_cast<void*>(base + kRvaCommonCalcSkillDelayTime),
+                                       reinterpret_cast<void*>(hook_CommonCalcSkillDelayTime),
+                                       reinterpret_cast<void**>(&orig_CommonCalcSkillDelayTime));
+        LOGI("DobbyHook CommonCalculateSkillDelayTime ret=%d", retCommonDelay);
 
         int retSkillMotion = DobbyHook(reinterpret_cast<void*>(base + kRvaGetSkillMotion),
                                        reinterpret_cast<void*>(hook_getSkillMotion),
@@ -1677,11 +1642,10 @@ void* gameHookThread(void*) {
                                    reinterpret_cast<void**>(&orig_BarMgr_getbarDraw));
         LOGI("DobbyHook BarManager.getbarDraw ret=%d", retBarDraw);
 
-        // Temporarily commented out for isolation test:
-        // int retResetDelay = DobbyHook(reinterpret_cast<void*>(base + kRvaPlayerResetSkillDelay),
-        //                               reinterpret_cast<void*>(hook_Player_ResetSkillDelay),
-        //                               reinterpret_cast<void**>(&orig_Player_ResetSkillDelay));
-        // LOGI("DobbyHook Player.ResetSkillDelay ret=%d", retResetDelay);
+        int retResetDelay = DobbyHook(reinterpret_cast<void*>(base + kRvaPlayerResetSkillDelay),
+                                      reinterpret_cast<void*>(hook_Player_ResetSkillDelay),
+                                      reinterpret_cast<void**>(&orig_Player_ResetSkillDelay));
+        LOGI("DobbyHook Player.ResetSkillDelay ret=%d", retResetDelay);
 
         int retResetCast = DobbyHook(reinterpret_cast<void*>(base + kRvaPlayerResetSkillCast),
                                      reinterpret_cast<void*>(hook_Player_ResetSkillCast),

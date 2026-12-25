@@ -129,12 +129,7 @@ void applySliderValue(MenuState& state, int sliderId, float touchX, float tx, fl
         state.uiScale = 0.80f + t * 0.45f;
     } else if (sliderId == 5) {
         state.howManyMonsterInBoss = 1 + static_cast<int>(t * 9.0f + 0.5f);
-    } else if (sliderId == 6) {
-        state.skillDelay = t;
-    } else if (sliderId == 7) {
-        state.itemDelay = t;
-    } else if (sliderId == 8) {
-        state.noCastTime = t;
+
     }
 }
 
@@ -331,9 +326,9 @@ void initDefaultMenu(MenuState& state) {
     std::snprintf(state.authStatus, sizeof(state.authStatus), "Masukkan key untuk masuk");
     state.authError = false;
 
-    state.skillDelay = 1.0f;
-    state.itemDelay = 1.0f;
-    state.noCastTime = 1.0f;
+    state.skillDelay = false;
+    state.itemDelay = false;
+    state.noCastTime = false;
     state.walkthrough = false;
     state.noSkillMotion = false;
     state.movementSpeed = 1.0f;
@@ -437,13 +432,9 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
                 float ry = p.startY + i * (p.rowH + p.rowGap);
                 if (!hitRectPad(x, y, p.contentX, ry, p.contentW, p.rowH, rowPad)) continue;
 
-                if (i == 0 || i == 1 || i == 2) {
-                    float tx, ty, tw, th;
-                    getSliderTrack(p, ry, tx, ty, tw, th);
-                    int sId = (i == 0) ? 6 : (i == 1 ? 7 : 8);
-                    state.activeSlider = sId;
-                    applySliderValue(state, sId, x, tx, tw);
-                }
+                if (i == 0) state.skillDelay = !state.skillDelay;
+                else if (i == 1) state.itemDelay = !state.itemDelay;
+                else if (i == 2) state.noCastTime = !state.noCastTime;
                 else if (i == 3) state.walkthrough = !state.walkthrough;
                 else if (i == 4) state.noSkillMotion = !state.noSkillMotion;
                 else if (i == 5) {
@@ -503,9 +494,6 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
             else if (state.activeSlider == 3) rowY = p.startY + 2 * (p.rowH + p.rowGap);
             else if (state.activeSlider == 4) rowY = p.startY + 3 * (p.rowH + p.rowGap);
             else if (state.activeSlider == 5) rowY = p.startY + 5 * (p.rowH + p.rowGap);
-            else if (state.activeSlider == 6) rowY = p.startY + 0 * (p.rowH + p.rowGap);
-            else if (state.activeSlider == 7) rowY = p.startY + 1 * (p.rowH + p.rowGap);
-            else if (state.activeSlider == 8) rowY = p.startY + 2 * (p.rowH + p.rowGap);
 
             float tx, ty, tw, th;
             getSliderTrack(p, rowY, tx, ty, tw, th);
@@ -536,12 +524,6 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
     state.uiScale = std::clamp(state.uiScale, 0.80f, 1.25f);
     if (!std::isfinite(state.movementSpeed)) state.movementSpeed = 1.0f;
     state.movementSpeed = std::clamp(state.movementSpeed, 1.0f, 10.0f);
-    if (!std::isfinite(state.skillDelay)) state.skillDelay = 1.0f;
-    state.skillDelay = std::clamp(state.skillDelay, 0.0f, 1.0f);
-    if (!std::isfinite(state.itemDelay)) state.itemDelay = 1.0f;
-    state.itemDelay = std::clamp(state.itemDelay, 0.0f, 1.0f);
-    if (!std::isfinite(state.noCastTime)) state.noCastTime = 1.0f;
-    state.noCastTime = std::clamp(state.noCastTime, 0.0f, 1.0f);
     if (!std::isfinite(state.hideBtnX)) state.hideBtnX = 60.0f;
     if (!std::isfinite(state.hideBtnY)) state.hideBtnY = 140.0f;
     if (!std::isfinite(state.panelX)) state.panelX = 240.0f;
@@ -601,17 +583,9 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
     }
 
     if (state.activeTab == 0) {
-        char sdTxt[32], idTxt[32], ctTxt[32];
-        if (state.skillDelay <= 0.001f) std::snprintf(sdTxt, sizeof(sdTxt), "0.00 (OFF / No Delay)");
-        else std::snprintf(sdTxt, sizeof(sdTxt), "%.2f (%.0f%%)", state.skillDelay, state.skillDelay * 100.0f);
-        if (state.itemDelay <= 0.001f) std::snprintf(idTxt, sizeof(idTxt), "0.00 (OFF / No Delay)");
-        else std::snprintf(idTxt, sizeof(idTxt), "%.2f (%.0f%%)", state.itemDelay, state.itemDelay * 100.0f);
-        if (state.noCastTime <= 0.001f) std::snprintf(ctTxt, sizeof(ctTxt), "0.00 (OFF / No Cast)");
-        else std::snprintf(ctTxt, sizeof(ctTxt), "%.2f (%.0f%%)", state.noCastTime, state.noCastTime * 100.0f);
-
-        drawSliderRow(vg, p, 0, "Skill Delay", sdTxt, state.skillDelay, font);
-        drawSliderRow(vg, p, 1, "Item Delay", idTxt, state.itemDelay, font);
-        drawSliderRow(vg, p, 2, "No Cast Time", ctTxt, state.noCastTime, font);
+        drawToggleRow(vg, p, 0, "Skill Delay", state.skillDelay, font);
+        drawToggleRow(vg, p, 1, "Item Delay", state.itemDelay, font);
+        drawToggleRow(vg, p, 2, "No Cast Time", state.noCastTime, font);
         drawToggleRow(vg, p, 3, "Walkthrough", state.walkthrough, font);
         drawToggleRow(vg, p, 4, "No Skill Motion", state.noSkillMotion, font);
 

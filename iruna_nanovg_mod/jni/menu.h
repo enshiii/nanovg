@@ -20,10 +20,10 @@ struct MenuState {
     char authStatus[96] = "Masukkan key untuk masuk";
     bool authError = false;
 
-    // 1. Main (Delay sliders: default 1.0f = normal, 0.0f = no delay / disabled)
-    float skillDelay = 1.0f;    // 0.0f - 1.0f (0.0 = no delay, 1.0 = normal)
-    float itemDelay = 1.0f;     // 0.0f - 1.0f (0.0 = no delay, 1.0 = normal)
-    float noCastTime = 1.0f;    // 0.0f - 1.0f (0.0 = no cast time, 1.0 = normal)
+    // 1. Main
+    bool skillDelay = false;
+    bool itemDelay = false;
+    bool noCastTime = false;
     bool walkthrough = false;
     bool noSkillMotion = false;
     float movementSpeed = 1.0f; // 1.0f - 10.0f
@@ -56,10 +56,7 @@ struct MenuState {
     float dragOffsetX = 0.0f;
     float dragOffsetY = 0.0f;
     bool movedDuringDrag = false;
-    // activeSlider:
-    // 0: moveSpeed, 1: multiAtk, 2: multiSkl, 3: alpha, 4: scale, 5: howManyMonsterInBoss
-    // 6: skillDelay, 7: itemDelay, 8: noCastTime
-    int activeSlider = -1;
+    int activeSlider = -1; // 0: moveSpeed, 1: multiAtk, 2: multiSkl, 3: alpha, 4: scale, 5: howManyMonsterInBoss
 };
 
 void initDefaultMenu(MenuState& state);
