@@ -531,10 +531,21 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
     state.warpStatus[sizeof(state.warpStatus) - 1] = '\0';
 
     if (!std::isfinite(state.menuAlpha)) state.menuAlpha = 0.92f;
+    state.menuAlpha = std::clamp(state.menuAlpha, 0.35f, 1.0f);
     if (!std::isfinite(state.uiScale) || state.uiScale < 0.5f || state.uiScale > 2.0f) state.uiScale = 1.0f;
+    state.uiScale = std::clamp(state.uiScale, 0.80f, 1.25f);
     if (!std::isfinite(state.movementSpeed)) state.movementSpeed = 1.0f;
+    state.movementSpeed = std::clamp(state.movementSpeed, 1.0f, 10.0f);
+    if (!std::isfinite(state.skillDelay)) state.skillDelay = 1.0f;
+    state.skillDelay = std::clamp(state.skillDelay, 0.0f, 1.0f);
+    if (!std::isfinite(state.itemDelay)) state.itemDelay = 1.0f;
+    state.itemDelay = std::clamp(state.itemDelay, 0.0f, 1.0f);
+    if (!std::isfinite(state.noCastTime)) state.noCastTime = 1.0f;
+    state.noCastTime = std::clamp(state.noCastTime, 0.0f, 1.0f);
     if (!std::isfinite(state.hideBtnX)) state.hideBtnX = 60.0f;
     if (!std::isfinite(state.hideBtnY)) state.hideBtnY = 140.0f;
+    if (!std::isfinite(state.panelX)) state.panelX = 240.0f;
+    if (!std::isfinite(state.panelY)) state.panelY = 80.0f;
     if (state.activeTab < 0 || state.activeTab > 3) state.activeTab = 0;
 
     checkMenuAuthExpiry(state, currentEpochMs());

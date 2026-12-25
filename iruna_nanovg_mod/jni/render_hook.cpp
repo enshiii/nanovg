@@ -928,34 +928,32 @@ void hook_setItemDelay(void* instance, int type) {
     }
 }
 
-float hook_getDelayTime(void* instance) {
-    if (!isLoggedInAtomic()) {
-        return (orig_getDelayTime != nullptr) ? orig_getDelayTime(instance) : 0.0f;
-    }
-    float mult = g_skillDelayVal.load(std::memory_order_acquire);
+static inline float safe_scale_delay(float base, float mult) {
+    if (!std::isfinite(base)) return 0.0f;
+    if (!std::isfinite(mult)) return base;
+    mult = std::clamp(mult, 0.0f, 1.0f);
     if (mult <= 0.001f) return 0.0f;
+    if (mult >= 0.999f) return base;
+    float out = base * mult;
+    return std::isfinite(out) ? out : 0.0f;
+}
+
+float hook_getDelayTime(void* instance) {
     float base = (orig_getDelayTime != nullptr) ? orig_getDelayTime(instance) : 0.0f;
-    return base * mult;
+    if (!isLoggedInAtomic()) return base;
+    return safe_scale_delay(base, g_skillDelayVal.load(std::memory_order_acquire));
 }
 
 float hook_CalcDelayTime(void* instance) {
-    if (!isLoggedInAtomic()) {
-        return (orig_CalcDelayTime != nullptr) ? orig_CalcDelayTime(instance) : 0.0f;
-    }
-    float mult = g_skillDelayVal.load(std::memory_order_acquire);
-    if (mult <= 0.001f) return 0.0f;
     float base = (orig_CalcDelayTime != nullptr) ? orig_CalcDelayTime(instance) : 0.0f;
-    return base * mult;
+    if (!isLoggedInAtomic()) return base;
+    return safe_scale_delay(base, g_skillDelayVal.load(std::memory_order_acquire));
 }
 
 float hook_CommonCalcSkillDelayTime(void* instance) {
-    if (!isLoggedInAtomic()) {
-        return (orig_CommonCalcSkillDelayTime != nullptr) ? orig_CommonCalcSkillDelayTime(instance) : 0.0f;
-    }
-    float mult = g_skillDelayVal.load(std::memory_order_acquire);
-    if (mult <= 0.001f) return 0.0f;
     float base = (orig_CommonCalcSkillDelayTime != nullptr) ? orig_CommonCalcSkillDelayTime(instance) : 0.0f;
-    return base * mult;
+    if (!isLoggedInAtomic()) return base;
+    return safe_scale_delay(base, g_skillDelayVal.load(std::memory_order_acquire));
 }
 
 int hook_getSkillMotion(void* instance, int skillID) {
@@ -1003,9 +1001,10 @@ int hook_getCastTime(void* instance, void* skill, int useSspd) {
     float castMult = g_castTimeVal.load(std::memory_order_acquire);
     bool active = loggedIn && (castMult < 0.999f);
     int outVal = origVal;
-    if (loggedIn && origVal > 0) {
-        if (castMult <= 0.001f) outVal = 0;
-        else if (castMult < 0.999f) outVal = static_cast<int>(origVal * castMult);
+    if (loggedIn && origVal > 0 && std::isfinite(castMult)) {
+        float c = std::clamp(castMult, 0.0f, 1.0f);
+        if (c <= 0.001f) outVal = 0;
+        else if (c < 0.999f) outVal = static_cast<int>(static_cast<float>(origVal) * c);
     }
 
     uint64_t prevLog = lastLogMs.load(std::memory_order_relaxed);
@@ -1159,9 +1158,12 @@ void syncMenuStateToGame() {
         snap = g_menu;
     }
     g_loggedIn.store(snap.loggedIn, std::memory_order_release);
-    g_skillDelayVal.store(snap.skillDelay, std::memory_order_release);
-    g_itemDelayVal.store(snap.itemDelay, std::memory_order_release);
-    g_castTimeVal.store(snap.noCastTime, std::memory_order_release);
+    float sd = std::isfinite(snap.skillDelay) ? std::clamp(snap.skillDelay, 0.0f, 1.0f) : 1.0f;
+    float id = std::isfinite(snap.itemDelay)  ? std::clamp(snap.itemDelay,  0.0f, 1.0f) : 1.0f;
+    float ct = std::isfinite(snap.noCastTime) ? std::clamp(snap.noCastTime, 0.0f, 1.0f) : 1.0f;
+    g_skillDelayVal.store(sd, std::memory_order_release);
+    g_itemDelayVal.store(id, std::memory_order_release);
+    g_castTimeVal.store(ct, std::memory_order_release);
 
     if (!snap.loggedIn) {
         g_playerIsFly.store(false, std::memory_order_release);
@@ -1426,9 +1428,13 @@ EGLBoolean hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
         eglQuerySurface(dpy, surface, EGL_HEIGHT, &h);
 
         if (w > 100 && h > 100) {
-            ensureInit();
+            if (!g_inited || !g_vg) {
+                g_inited = false;
+                ensureInit();
+            }
             syncMenuStateToGame();
             flushQueuedChangeAreaOnMainThread();
+            while (glGetError() != GL_NO_ERROR) {}
 
             if (g_vg) {
                 GLint prevViewport[4] = {0};
