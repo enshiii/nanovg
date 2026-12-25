@@ -995,6 +995,13 @@ int hook_getCastTime(void* instance, void* skill, int useSspd) {
 
     bool active = isLoggedInAtomic() && g_noCastTimeEnabled.load(std::memory_order_acquire);
     int outVal = (active && origVal > 0) ? 0 : origVal;
+    if (active && origVal > 0) {
+        static std::atomic<uint64_t> zeroedLogs{0};
+        uint64_t z = zeroedLogs.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (z <= 10) {
+            LOGI("CAST_ZERO #%llu orig=%d -> 0 skill=%p", static_cast<unsigned long long>(z), origVal, skill);
+        }
+    }
 
     uint64_t prevLog = lastLogMs.load(std::memory_order_relaxed);
     if (seq <= 25 || (now - prevLog) >= 250ULL || (active && origVal > 0 && (now - prevLog) >= 100ULL)) {
@@ -1024,9 +1031,6 @@ void hook_Player_UpdateCasting(void* instance) {
     if (isLoggedInAtomic()) {
         if (g_skillDelayEnabled.load(std::memory_order_acquire) && orig_Player_ResetSkillDelay != nullptr) {
             orig_Player_ResetSkillDelay(instance);
-        }
-        if (g_noCastTimeEnabled.load(std::memory_order_acquire) && orig_Player_ResetSkillCast != nullptr) {
-            orig_Player_ResetSkillCast(instance);
         }
     }
     if (orig_Player_UpdateCasting) orig_Player_UpdateCasting(instance);
