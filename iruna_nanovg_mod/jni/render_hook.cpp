@@ -947,10 +947,11 @@ static inline float safe_scale_delay(float base, float mult) {
 float hook_getDelayTime(void* instance) {
     float mult = get_effective_skill_delay_mult();
     if (isLoggedInAtomic() && mult <= 0.001f) {
-        if (orig_Player_ResetSkillDelay != nullptr) {
-            void* p = resolve_player_instance();
-            if (p != nullptr) orig_Player_ResetSkillDelay(p);
-        }
+        // Temporarily commented out for isolation test:
+        // if (orig_Player_ResetSkillDelay != nullptr) {
+        //     void* p = resolve_player_instance();
+        //     if (p != nullptr) orig_Player_ResetSkillDelay(p);
+        // }
         return 0.0f;
     }
     float base = (orig_getDelayTime != nullptr) ? orig_getDelayTime(instance) : 0.0f;
@@ -969,13 +970,8 @@ float hook_CalcDelayTime(void* instance) {
 }
 
 float hook_CommonCalcSkillDelayTime(void* instance) {
-    float mult = get_effective_skill_delay_mult();
-    if (isLoggedInAtomic() && mult <= 0.001f) {
-        return 0.0f;
-    }
-    float base = (orig_CommonCalcSkillDelayTime != nullptr) ? orig_CommonCalcSkillDelayTime(instance) : 0.0f;
-    if (!isLoggedInAtomic()) return base;
-    return safe_scale_delay(base, mult);
+    // Temporarily commented out for isolation test (passthrough)
+    return (orig_CommonCalcSkillDelayTime != nullptr) ? orig_CommonCalcSkillDelayTime(instance) : 0.0f;
 }
 
 int hook_getSkillMotion(void* instance, int skillID) {
@@ -1102,19 +1098,7 @@ int hook_BarMgr_getbarDraw(void* instance) {
 }
 
 void hook_Player_ResetSkillDelay(void* instance) {
-    static std::atomic<uint64_t> seq{0};
-    static std::atomic<uint64_t> lastLogMs{0};
-    uint64_t n = seq.fetch_add(1, std::memory_order_relaxed) + 1;
-    uint64_t now = nowMonotonicMs();
-    bool skillDelayOn = isLoggedInAtomic() && (g_skillDelayVal.load(std::memory_order_acquire) <= 0.001f);
-    bool noCast = isLoggedInAtomic() && (g_castTimeVal.load(std::memory_order_acquire) <= 0.001f);
-    if (n <= 15 || (now - lastLogMs.load(std::memory_order_relaxed)) >= 400ULL) {
-        lastLogMs.store(now, std::memory_order_relaxed);
-        LOGI("CAST_RESET_AUDIT Player.ResetSkillDelay seq=%llu inst=%p skillDelay=%d noCast=%d area=%d",
-             static_cast<unsigned long long>(n), instance,
-             skillDelayOn ? 1 : 0, noCast ? 1 : 0,
-             g_lastAreaMgrId.load(std::memory_order_acquire));
-    }
+    // Temporarily commented out for isolation test (passthrough)
     if (orig_Player_ResetSkillDelay) orig_Player_ResetSkillDelay(instance);
 }
 
@@ -1662,10 +1646,11 @@ void* gameHookThread(void*) {
                                      reinterpret_cast<void**>(&orig_CalcDelayTime));
         LOGI("DobbyHook CalcDelayTime ret=%d", retCalcDelay);
 
-        int retCommonDelay = DobbyHook(reinterpret_cast<void*>(base + kRvaCommonCalcSkillDelayTime),
-                                       reinterpret_cast<void*>(hook_CommonCalcSkillDelayTime),
-                                       reinterpret_cast<void**>(&orig_CommonCalcSkillDelayTime));
-        LOGI("DobbyHook CommonCalculateSkillDelayTime ret=%d", retCommonDelay);
+        // Temporarily commented out for isolation test:
+        // int retCommonDelay = DobbyHook(reinterpret_cast<void*>(base + kRvaCommonCalcSkillDelayTime),
+        //                                reinterpret_cast<void*>(hook_CommonCalcSkillDelayTime),
+        //                                reinterpret_cast<void**>(&orig_CommonCalcSkillDelayTime));
+        // LOGI("DobbyHook CommonCalculateSkillDelayTime ret=%d", retCommonDelay);
 
         int retSkillMotion = DobbyHook(reinterpret_cast<void*>(base + kRvaGetSkillMotion),
                                        reinterpret_cast<void*>(hook_getSkillMotion),
@@ -1692,10 +1677,11 @@ void* gameHookThread(void*) {
                                    reinterpret_cast<void**>(&orig_BarMgr_getbarDraw));
         LOGI("DobbyHook BarManager.getbarDraw ret=%d", retBarDraw);
 
-        int retResetDelay = DobbyHook(reinterpret_cast<void*>(base + kRvaPlayerResetSkillDelay),
-                                      reinterpret_cast<void*>(hook_Player_ResetSkillDelay),
-                                      reinterpret_cast<void**>(&orig_Player_ResetSkillDelay));
-        LOGI("DobbyHook Player.ResetSkillDelay ret=%d", retResetDelay);
+        // Temporarily commented out for isolation test:
+        // int retResetDelay = DobbyHook(reinterpret_cast<void*>(base + kRvaPlayerResetSkillDelay),
+        //                               reinterpret_cast<void*>(hook_Player_ResetSkillDelay),
+        //                               reinterpret_cast<void**>(&orig_Player_ResetSkillDelay));
+        // LOGI("DobbyHook Player.ResetSkillDelay ret=%d", retResetDelay);
 
         int retResetCast = DobbyHook(reinterpret_cast<void*>(base + kRvaPlayerResetSkillCast),
                                      reinterpret_cast<void*>(hook_Player_ResetSkillCast),
