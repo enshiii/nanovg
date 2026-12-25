@@ -928,6 +928,12 @@ void hook_setItemDelay(void* instance, int type) {
     }
 }
 
+static inline float get_effective_skill_delay_mult() {
+    float mult = g_skillDelayVal.load(std::memory_order_acquire);
+    if (!std::isfinite(mult)) mult = 1.0f;
+    return std::clamp(mult, 0.0f, 1.0f);
+}
+
 static inline float safe_scale_delay(float base, float mult) {
     if (!std::isfinite(base)) return 0.0f;
     if (!std::isfinite(mult)) return base;
@@ -939,21 +945,37 @@ static inline float safe_scale_delay(float base, float mult) {
 }
 
 float hook_getDelayTime(void* instance) {
+    float mult = get_effective_skill_delay_mult();
+    if (isLoggedInAtomic() && mult <= 0.001f) {
+        if (orig_Player_ResetSkillDelay != nullptr) {
+            void* p = resolve_player_instance();
+            if (p != nullptr) orig_Player_ResetSkillDelay(p);
+        }
+        return 0.0f;
+    }
     float base = (orig_getDelayTime != nullptr) ? orig_getDelayTime(instance) : 0.0f;
     if (!isLoggedInAtomic()) return base;
-    return safe_scale_delay(base, g_skillDelayVal.load(std::memory_order_acquire));
+    return safe_scale_delay(base, mult);
 }
 
 float hook_CalcDelayTime(void* instance) {
+    float mult = get_effective_skill_delay_mult();
+    if (isLoggedInAtomic() && mult <= 0.001f) {
+        return 0.0f;
+    }
     float base = (orig_CalcDelayTime != nullptr) ? orig_CalcDelayTime(instance) : 0.0f;
     if (!isLoggedInAtomic()) return base;
-    return safe_scale_delay(base, g_skillDelayVal.load(std::memory_order_acquire));
+    return safe_scale_delay(base, mult);
 }
 
 float hook_CommonCalcSkillDelayTime(void* instance) {
+    float mult = get_effective_skill_delay_mult();
+    if (isLoggedInAtomic() && mult <= 0.001f) {
+        return 0.0f;
+    }
     float base = (orig_CommonCalcSkillDelayTime != nullptr) ? orig_CommonCalcSkillDelayTime(instance) : 0.0f;
     if (!isLoggedInAtomic()) return base;
-    return safe_scale_delay(base, g_skillDelayVal.load(std::memory_order_acquire));
+    return safe_scale_delay(base, mult);
 }
 
 int hook_getSkillMotion(void* instance, int skillID) {
@@ -1117,6 +1139,9 @@ int hook_Player_getDelayBarDraw(void* instance) {
     static std::atomic<uint64_t> seq{0};
     static std::atomic<uint64_t> lastLogMs{0};
     int val = orig_Player_getDelayBarDraw ? orig_Player_getDelayBarDraw(instance) : 0;
+    if (isLoggedInAtomic() && get_effective_skill_delay_mult() <= 0.001f) {
+        val = 0;
+    }
     uint64_t n = seq.fetch_add(1, std::memory_order_relaxed) + 1;
     uint64_t now = nowMonotonicMs();
     bool skillDelayOn = isLoggedInAtomic() && (g_skillDelayVal.load(std::memory_order_acquire) <= 0.001f);
