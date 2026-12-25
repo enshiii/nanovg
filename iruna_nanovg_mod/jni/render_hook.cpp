@@ -1017,10 +1017,6 @@ int hook_getCastTime(void* instance, void* skill, int useSspd) {
 }
 
 bool hook_Player_IsCasting(void* instance) {
-    bool noCast = isLoggedInAtomic() && g_noCastTimeEnabled.load(std::memory_order_acquire);
-    if (noCast) {
-        return false;
-    }
     return orig_Player_IsCasting ? orig_Player_IsCasting(instance) : false;
 }
 
