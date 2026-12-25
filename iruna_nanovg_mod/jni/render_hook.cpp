@@ -1934,8 +1934,7 @@ static void maybe_pull_monster_next_pos_readonly_gated(int32_t selectedSpecies, 
         (void)ty;
         float safeY = std::isfinite(beforePos[1]) ? beforePos[1] : ty;
         float targetPos[3] = {tx, safeY, tz};
-        // Disabled MONSTER_NEXT_POS_OFFSET write for A/B testing against updateMonsterPos
-        (void)targetPos;
+        std::memcpy(reinterpret_cast<void*>(mAddr + MONSTER_NEXT_POS_OFFSET), targetPos, sizeof(targetPos));
         if (orig_MonsterMgr_updateMonsterPos != nullptr) {
             orig_MonsterMgr_updateMonsterPos(reinterpret_cast<void*>(validMgr), monsterObj, tx, safeY, tz);
         }
@@ -2617,13 +2616,11 @@ static AuditSlot g_slots[] = {
     {"RecvSkillUse", kRvaAudit_RecvSkillUse},
     {"RecvHpMpChange", kRvaAudit_RecvHpMpChange},
     {"ClientSocketSetError", kRvaAudit_ClientSocketSetError},
-    {"CheckSkillCondition", kRvaAudit_CheckSkillCondition},
     {"ShowSkillFailedLog", kRvaAudit_ShowSkillFailedLog},
     {"BattleLogAddDealDmg", kRvaAudit_BattleLogAddDealDmg},
     {"ExecuteSkillInRange",   0x233F648},
     {"TxSkillUse",            0x221A1E4},
     {"PlayerSkillUse",        0x22DF714},
-    {"CheckSkillUseableMsg",  0x234211C},
     {"SkillUseWithData",      0x221A628},
 };
 
@@ -2675,6 +2672,51 @@ static CalcSkillRangeFn orig_CalcSkillRange = nullptr;
 static std::atomic<uint64_t> g_calcRangeCalls{0};
 static std::atomic<int64_t> g_calcRangeLastLogMs{0};
 
+
+using CheckSkillUseConditionFn = bool (*)(void* instance, void* skl, int t, int* itemRequiredForSkill);
+static CheckSkillUseConditionFn orig_CheckSkillUseCondition = nullptr;
+static std::atomic<uint64_t> g_condCalls{0};
+static std::atomic<int64_t> g_condLastLogMs{0};
+
+static bool hook_CheckSkillUseCondition(void* instance, void* skl, int t, int* itemRequiredForSkill) {
+    bool ret = orig_CheckSkillUseCondition ? orig_CheckSkillUseCondition(instance, skl, t, itemRequiredForSkill) : false;
+    int reqItem = (itemRequiredForSkill != nullptr) ? *itemRequiredForSkill : -1;
+    bool pullOn = g_monsterPullEnabled.load(std::memory_order_acquire);
+
+    uint64_t n = g_condCalls.fetch_add(1, std::memory_order_relaxed) + 1;
+    int64_t now = now_ms();
+    int64_t prev = g_condLastLogMs.load(std::memory_order_relaxed);
+    if (n <= 10 || !ret || (now - prev) >= 500) {
+        g_condLastLogMs.store(now, std::memory_order_relaxed);
+        __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
+            "[CheckSkillUseCondition #%llu] ret=%d pull=%d skl=%p t=%d reqItem=%d",
+            static_cast<unsigned long long>(n), ret ? 1 : 0, pullOn ? 1 : 0, skl, t, reqItem);
+    }
+    return ret;
+}
+
+using CheckIsSkillUseableMsgFn = bool (*)(void* instance, int skillID, int skillLv);
+static CheckIsSkillUseableMsgFn orig_CheckIsSkillUseableMsg = nullptr;
+static std::atomic<uint64_t> g_useMsgCalls{0};
+static std::atomic<int64_t> g_useMsgLastLogMs{0};
+
+static bool hook_CheckIsSkillUseableMsg(void* instance, int skillID, int skillLv) {
+    bool ret = orig_CheckIsSkillUseableMsg ? orig_CheckIsSkillUseableMsg(instance, skillID, skillLv) : false;
+    bool pullOn = g_monsterPullEnabled.load(std::memory_order_acquire);
+
+    uint64_t n = g_useMsgCalls.fetch_add(1, std::memory_order_relaxed) + 1;
+    int64_t now = now_ms();
+    int64_t prev = g_useMsgLastLogMs.load(std::memory_order_relaxed);
+    if (n <= 10 || !ret || (now - prev) >= 500) {
+        g_useMsgLastLogMs.store(now, std::memory_order_relaxed);
+        __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
+            "[CheckIsSkillUseableMsg #%llu] ret=%d pull=%d skillID=0x%x(%d) lv=%d",
+            static_cast<unsigned long long>(n), ret ? 1 : 0, pullOn ? 1 : 0,
+            static_cast<unsigned int>(skillID), skillID, skillLv);
+    }
+    return ret;
+}
+
 static int hook_CalcSkillRange(void* instance, void* skl, int targetSize) {
     int baseRange = orig_CalcSkillRange ? orig_CalcSkillRange(instance, skl, targetSize) : 0;
     bool pullOn = g_monsterPullEnabled.load(std::memory_order_acquire);
@@ -2718,6 +2760,22 @@ static void install(uintptr_t base) {
     __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
         "DobbyHook CalcSkillRange va=0x%llx ret=%d orig=%p",
         static_cast<unsigned long long>(calcVa), retCalc, orig_CalcSkillRange);
+
+    uintptr_t condVa = base + kRvaAudit_CheckSkillCondition;
+    int retCond = DobbyHook(reinterpret_cast<void*>(condVa),
+                            reinterpret_cast<void*>(hook_CheckSkillUseCondition),
+                            reinterpret_cast<void**>(reinterpret_cast<void*>(&orig_CheckSkillUseCondition)));
+    __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
+        "DobbyHook CheckSkillUseCondition va=0x%llx ret=%d orig=%p",
+        static_cast<unsigned long long>(condVa), retCond, orig_CheckSkillUseCondition);
+
+    uintptr_t useMsgVa = base + 0x234211C;
+    int retUseMsg = DobbyHook(reinterpret_cast<void*>(useMsgVa),
+                              reinterpret_cast<void*>(hook_CheckIsSkillUseableMsg),
+                              reinterpret_cast<void**>(reinterpret_cast<void*>(&orig_CheckIsSkillUseableMsg)));
+    __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
+        "DobbyHook CheckIsSkillUseableMsg va=0x%llx ret=%d orig=%p",
+        static_cast<unsigned long long>(useMsgVa), retUseMsg, orig_CheckIsSkillUseableMsg);
 
 }
 } // namespace rva_audit
@@ -2939,6 +2997,7 @@ int retOnlyPktImp = DobbyHook(reinterpret_cast<void*>(base + kRvaClientOnlyPacke
                                       reinterpret_cast<void**>(&orig_ClientOnlyChangeAreaPacketImport));
     __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT", "skipping ResolveMonsterTarget (0x233FCE0) hook for crash isolation");
     __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT", "SKILL_HOOK_PASSTHROUGH=%d", g_skillHookPassthrough.load(std::memory_order_acquire) ? 1 : 0);
+    __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT", "BASIC_ATTACK_AUDIT_READY (multi_attack_untouched)");
     rva_audit::install(base);
         LOGI("DobbyHook [WARP_AUDIT] ClientOnlyChangeAreaPacket.Import ret=%d", retOnlyPktImp);
 #else
