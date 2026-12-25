@@ -2619,9 +2619,7 @@ static AuditSlot g_slots[] = {
     {"ShowSkillFailedLog", kRvaAudit_ShowSkillFailedLog},
     {"BattleLogAddDealDmg", kRvaAudit_BattleLogAddDealDmg},
     {"ExecuteSkillInRange",   0x233F648},
-    {"TxSkillUse",            0x221A1E4},
     {"PlayerSkillUse",        0x22DF714},
-    {"SkillUseWithData",      0x221A628},
 };
 
 template <size_t Idx>
@@ -2717,6 +2715,45 @@ static bool hook_CheckIsSkillUseableMsg(void* instance, int skillID, int skillLv
     return ret;
 }
 
+
+using TxSkillUseFn = void (*)(void* a0, void* a1, void* a2, void* a3);
+static TxSkillUseFn orig_TxSkillUse = nullptr;
+static std::atomic<uint64_t> g_txSkillCalls{0};
+static std::atomic<int64_t> g_txSkillLastLogMs{0};
+
+static void hook_TxSkillUse(void* a0, void* a1, void* a2, void* a3) {
+    bool pullOn = g_monsterPullEnabled.load(std::memory_order_acquire);
+    uint64_t n = g_txSkillCalls.fetch_add(1, std::memory_order_relaxed) + 1;
+    int64_t now = now_ms();
+    int64_t prev = g_txSkillLastLogMs.load(std::memory_order_relaxed);
+    if (n <= 15 || (now - prev) >= 300) {
+        g_txSkillLastLogMs.store(now, std::memory_order_relaxed);
+        __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
+            "[TxSkillUse #%llu] pull=%d a0=%p a1=%p a2=%p a3=%p",
+            static_cast<unsigned long long>(n), pullOn ? 1 : 0, a0, a1, a2, a3);
+    }
+    if (orig_TxSkillUse) orig_TxSkillUse(a0, a1, a2, a3);
+}
+
+using SkillUseWithDataFn = void (*)(void* a0, void* a1, void* a2, void* a3);
+static SkillUseWithDataFn orig_SkillUseWithData = nullptr;
+static std::atomic<uint64_t> g_suwdCalls{0};
+static std::atomic<int64_t> g_suwdLastLogMs{0};
+
+static void hook_SkillUseWithData(void* a0, void* a1, void* a2, void* a3) {
+    bool pullOn = g_monsterPullEnabled.load(std::memory_order_acquire);
+    uint64_t n = g_suwdCalls.fetch_add(1, std::memory_order_relaxed) + 1;
+    int64_t now = now_ms();
+    int64_t prev = g_suwdLastLogMs.load(std::memory_order_relaxed);
+    if (n <= 15 || (now - prev) >= 300) {
+        g_suwdLastLogMs.store(now, std::memory_order_relaxed);
+        __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
+            "[SkillUseWithData #%llu] pull=%d a0=%p a1=%p a2=%p a3=%p",
+            static_cast<unsigned long long>(n), pullOn ? 1 : 0, a0, a1, a2, a3);
+    }
+    if (orig_SkillUseWithData) orig_SkillUseWithData(a0, a1, a2, a3);
+}
+
 static int hook_CalcSkillRange(void* instance, void* skl, int targetSize) {
     int baseRange = orig_CalcSkillRange ? orig_CalcSkillRange(instance, skl, targetSize) : 0;
     bool pullOn = g_monsterPullEnabled.load(std::memory_order_acquire);
@@ -2776,6 +2813,22 @@ static void install(uintptr_t base) {
     __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
         "DobbyHook CheckIsSkillUseableMsg va=0x%llx ret=%d orig=%p",
         static_cast<unsigned long long>(useMsgVa), retUseMsg, orig_CheckIsSkillUseableMsg);
+
+    uintptr_t txVa = base + 0x221A1E4;
+    int retTx = DobbyHook(reinterpret_cast<void*>(txVa),
+                          reinterpret_cast<void*>(hook_TxSkillUse),
+                          reinterpret_cast<void**>(reinterpret_cast<void*>(&orig_TxSkillUse)));
+    __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
+        "DobbyHook TxSkillUse va=0x%llx ret=%d orig=%p",
+        static_cast<unsigned long long>(txVa), retTx, orig_TxSkillUse);
+
+    uintptr_t suwdVa = base + 0x221A628;
+    int retSuwd = DobbyHook(reinterpret_cast<void*>(suwdVa),
+                            reinterpret_cast<void*>(hook_SkillUseWithData),
+                            reinterpret_cast<void**>(reinterpret_cast<void*>(&orig_SkillUseWithData)));
+    __android_log_print(ANDROID_LOG_INFO, "IRUNA_AUDIT",
+        "DobbyHook SkillUseWithData va=0x%llx ret=%d orig=%p",
+        static_cast<unsigned long long>(suwdVa), retSuwd, orig_SkillUseWithData);
 
 }
 } // namespace rva_audit
