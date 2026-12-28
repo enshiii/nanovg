@@ -37,6 +37,7 @@ struct MenuState {
     int multiAttack = 1; // 1 - 10
     int multiSkill = 1;  // 1 - 5 (clamped in hook)
     bool bossLoop = false;
+    bool banNop = false;
     int howManyMonsterInBoss = 1; // 1 - 10
     float menuAlpha = 0.92f;
     float uiScale = 1.0f;
