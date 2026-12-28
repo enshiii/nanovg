@@ -121,40 +121,6 @@ bool g_inited = false;
 MenuState g_menu;
 pthread_mutex_t g_menuMutex = PTHREAD_MUTEX_INITIALIZER;
 std::atomic<bool> g_loggedIn{false};
-std::atomic<bool> g_banNopEnabled{false};
-
-// Placeholder RVAs for BanData hooks (replace with exact RVAs from script.json if needed)
-constexpr uintptr_t kRvaSetBanDataFromNative   = 0x0; // NativeConnection.setBanDataFromNative
-constexpr uintptr_t kRvaCustomerSetBanData     = 0x0; // FromJNI_Customer.SetBanData
-constexpr uintptr_t kRvaConnectionVarSetBanData = 0x0; // ConnectionVar.SetBanData
-
-void (*orig_SetBanDataFromNative)(void* instance) = nullptr;
-void (*orig_Customer_SetBanData)(void* instance, void* data) = nullptr;
-void (*orig_ConnectionVar_SetBanData)(void* instance, int16_t type, int16_t level) = nullptr;
-
-void hook_SetBanDataFromNative(void* instance) {
-    if (isLoggedInAtomic() && g_banNopEnabled.load(std::memory_order_acquire)) {
-        LOGI("BAN_NOP setBanDataFromNative skipped inst=%p", instance);
-        return;
-    }
-    if (orig_SetBanDataFromNative) orig_SetBanDataFromNative(instance);
-}
-
-void hook_Customer_SetBanData(void* instance, void* data) {
-    if (isLoggedInAtomic() && g_banNopEnabled.load(std::memory_order_acquire)) {
-        LOGI("BAN_NOP FromJNI_Customer.SetBanData skipped inst=%p data=%p", instance, data);
-        return;
-    }
-    if (orig_Customer_SetBanData) orig_Customer_SetBanData(instance, data);
-}
-
-void hook_ConnectionVar_SetBanData(void* instance, int16_t type, int16_t level) {
-    if (isLoggedInAtomic() && g_banNopEnabled.load(std::memory_order_acquire)) {
-        LOGI("BAN_NOP ConnectionVar.SetBanData skipped inst=%p type=%d level=%d", instance, (int)type, (int)level);
-        return;
-    }
-    if (orig_ConnectionVar_SetBanData) orig_ConnectionVar_SetBanData(instance, type, level);
-}
 
 
 
@@ -360,6 +326,41 @@ struct MenuLock {
 
 bool isLoggedInAtomic() {
     return g_loggedIn.load(std::memory_order_acquire);
+}
+
+std::atomic<bool> g_banNopEnabled{false};
+
+// Placeholder RVAs for BanData hooks (replace with exact RVAs from script.json if needed)
+constexpr uintptr_t kRvaSetBanDataFromNative   = 0x0; // NativeConnection.setBanDataFromNative
+constexpr uintptr_t kRvaCustomerSetBanData     = 0x0; // FromJNI_Customer.SetBanData
+constexpr uintptr_t kRvaConnectionVarSetBanData = 0x0; // ConnectionVar.SetBanData
+
+void (*orig_SetBanDataFromNative)(void* instance) = nullptr;
+void (*orig_Customer_SetBanData)(void* instance, void* data) = nullptr;
+void (*orig_ConnectionVar_SetBanData)(void* instance, int16_t type, int16_t level) = nullptr;
+
+void hook_SetBanDataFromNative(void* instance) {
+    if (isLoggedInAtomic() && g_banNopEnabled.load(std::memory_order_acquire)) {
+        LOGI("BAN_NOP setBanDataFromNative skipped inst=%p", instance);
+        return;
+    }
+    if (orig_SetBanDataFromNative) orig_SetBanDataFromNative(instance);
+}
+
+void hook_Customer_SetBanData(void* instance, void* data) {
+    if (isLoggedInAtomic() && g_banNopEnabled.load(std::memory_order_acquire)) {
+        LOGI("BAN_NOP FromJNI_Customer.SetBanData skipped inst=%p data=%p", instance, data);
+        return;
+    }
+    if (orig_Customer_SetBanData) orig_Customer_SetBanData(instance, data);
+}
+
+void hook_ConnectionVar_SetBanData(void* instance, int16_t type, int16_t level) {
+    if (isLoggedInAtomic() && g_banNopEnabled.load(std::memory_order_acquire)) {
+        LOGI("BAN_NOP ConnectionVar.SetBanData skipped inst=%p type=%d level=%d", instance, (int)type, (int)level);
+        return;
+    }
+    if (orig_ConnectionVar_SetBanData) orig_ConnectionVar_SetBanData(instance, type, level);
 }
 
 uint64_t nowMonotonicMs() {
