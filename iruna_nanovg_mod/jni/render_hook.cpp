@@ -543,12 +543,18 @@ bool hook_FamiliarActionAI_Bool(void* instance) {
 
             bool enabled = g_fam_action_ai_repeat_1x.load(std::memory_order_relaxed) ||
                            g_summon_ai_1x_enabled.load(std::memory_order_relaxed);
+            if (g_summon_extra_calls_total.load(std::memory_order_relaxed) == 0 &&
+                g_fam_extra_calls_total.load(std::memory_order_relaxed) != 0) {
+                g_fam_extra_calls_total.store(0, std::memory_order_relaxed);
+            }
             int rep_target = g_summon_action_ai_repeat_count.load(std::memory_order_relaxed);
             if (rep_target < 0) rep_target = 0;
             if (rep_target > 20) rep_target = 20;
 
             if (enabled && rep_target > 0 && instance != nullptr) {
-                uint64_t cur_cap = g_fam_extra_calls_cap.load(std::memory_order_relaxed);
+                uint64_t menu_cap = g_summon_extra_calls_cap.load(std::memory_order_relaxed);
+                g_fam_extra_calls_cap.store(menu_cap, std::memory_order_relaxed);
+                uint64_t cur_cap = menu_cap;
                 int done_extra = 0;
                 bool last_extra_res = false;
                 uint64_t last_extra_idx = 0;
@@ -556,6 +562,7 @@ bool hook_FamiliarActionAI_Bool(void* instance) {
 
                 for (int i = 0; i < rep_target; ++i) {
                     uint64_t extra_idx = g_fam_extra_calls_total.fetch_add(1, std::memory_order_relaxed) + 1;
+                    g_summon_extra_calls_total.store(extra_idx, std::memory_order_relaxed);
                     if (cur_cap != 0 && extra_idx > cur_cap) {
                         g_fam_extra_calls_total.fetch_sub(1, std::memory_order_relaxed);
                         hit_cap = true;
