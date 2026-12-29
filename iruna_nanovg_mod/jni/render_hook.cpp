@@ -364,6 +364,59 @@ void hook_RecieveMonserExtendRangeAttack(void* instance, uint16_t packetId, void
     }
 }
 
+
+// Audit-only hooks for monster attack receive / mons-to-mons info / vicinage UUID check
+constexpr uintptr_t kRvaRecieveMonsterToAttack   = 0x21FC8C8; // ClientSocket$$RecieveMonsterToAttack
+constexpr uintptr_t kRvaRecieveMonsterFromAttack = 0x21FC9E8; // ClientSocket$$RecieveMonsterFromAttack
+constexpr uintptr_t kRvaBattleInfoMonsToMonsAtk  = 0x22D9FA0; // NativeConnection$$battleInfoMonsToMonsAttack
+constexpr uintptr_t kRvaIsSummonedMonsterUUID    = 0x2369224; // Model.Vicinage$$IsSummonedMonsterUUID
+
+void (*orig_RecieveMonsterToAttack)(void* instance, uint16_t packetId, void* packet) = nullptr;
+void (*orig_RecieveMonsterFromAttack)(void* instance, uint16_t packetId, void* packet) = nullptr;
+void (*orig_BattleInfoMonsToMonsAttack)(void* instance, void* packet) = nullptr;
+bool (*orig_IsSummonedMonsterUUID)(void* instance, int32_t uuid) = nullptr;
+
+void hook_RecieveMonsterToAttack(void* instance, uint16_t packetId, void* packet) {
+    static std::atomic<uint64_t> c{0};
+    uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 40) {
+        LOGI("RECV_M2A_AUDIT #%llu inst=%p pktId=%u pkt=%p",
+             static_cast<unsigned long long>(n), instance, static_cast<unsigned int>(packetId), packet);
+    }
+    if (orig_RecieveMonsterToAttack) orig_RecieveMonsterToAttack(instance, packetId, packet);
+}
+
+void hook_RecieveMonsterFromAttack(void* instance, uint16_t packetId, void* packet) {
+    static std::atomic<uint64_t> c{0};
+    uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 40) {
+        LOGI("RECV_MFA_AUDIT #%llu inst=%p pktId=%u pkt=%p",
+             static_cast<unsigned long long>(n), instance, static_cast<unsigned int>(packetId), packet);
+    }
+    if (orig_RecieveMonsterFromAttack) orig_RecieveMonsterFromAttack(instance, packetId, packet);
+}
+
+void hook_BattleInfoMonsToMonsAttack(void* instance, void* packet) {
+    static std::atomic<uint64_t> c{0};
+    uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 40) {
+        LOGI("M2M_INFO_AUDIT #%llu inst=%p pkt=%p",
+             static_cast<unsigned long long>(n), instance, packet);
+    }
+    if (orig_BattleInfoMonsToMonsAttack) orig_BattleInfoMonsToMonsAttack(instance, packet);
+}
+
+bool hook_IsSummonedMonsterUUID(void* instance, int32_t uuid) {
+    bool res = orig_IsSummonedMonsterUUID ? orig_IsSummonedMonsterUUID(instance, uuid) : false;
+    static std::atomic<uint64_t> c{0};
+    uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 40) {
+        LOGI("VIC_IS_UUID_AUDIT #%llu inst=%p uuid=%d -> %d",
+             static_cast<unsigned long long>(n), instance, uuid, res ? 1 : 0);
+    }
+    return res;
+}
+
 // Optional audit-only hook for VicinageManager.CheckIsUUIDSummonedMonster (set RVA from script.json)
 constexpr uintptr_t kRvaCheckIsUUIDSummonedMonster = 0x2726bc0;
 bool (*orig_CheckIsUUIDSummonedMonster)(void* instance, int32_t uuid) = nullptr;
@@ -1840,6 +1893,30 @@ int retOnlyPktImp = DobbyHook(reinterpret_cast<void*>(base + kRvaClientOnlyPacke
                               reinterpret_cast<void*>(hook_RecieveMonserExtendRangeAttack),
                               reinterpret_cast<void**>(&orig_RecieveMonserExtendRangeAttack));
             LOGI("DobbyHook RecieveMonserExtendRangeAttack ret=%d", r);
+        }
+        if (kRvaRecieveMonsterToAttack != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaRecieveMonsterToAttack),
+                              reinterpret_cast<void*>(hook_RecieveMonsterToAttack),
+                              reinterpret_cast<void**>(&orig_RecieveMonsterToAttack));
+            LOGI("DobbyHook RecieveMonsterToAttack ret=%d", r);
+        }
+        if (kRvaRecieveMonsterFromAttack != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaRecieveMonsterFromAttack),
+                              reinterpret_cast<void*>(hook_RecieveMonsterFromAttack),
+                              reinterpret_cast<void**>(&orig_RecieveMonsterFromAttack));
+            LOGI("DobbyHook RecieveMonsterFromAttack ret=%d", r);
+        }
+        if (kRvaBattleInfoMonsToMonsAtk != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaBattleInfoMonsToMonsAtk),
+                              reinterpret_cast<void*>(hook_BattleInfoMonsToMonsAttack),
+                              reinterpret_cast<void**>(&orig_BattleInfoMonsToMonsAttack));
+            LOGI("DobbyHook battleInfoMonsToMonsAttack ret=%d", r);
+        }
+        if (kRvaIsSummonedMonsterUUID != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaIsSummonedMonsterUUID),
+                              reinterpret_cast<void*>(hook_IsSummonedMonsterUUID),
+                              reinterpret_cast<void**>(&orig_IsSummonedMonsterUUID));
+            LOGI("DobbyHook IsSummonedMonsterUUID ret=%d", r);
         }
     LOGI("Game hooks done");
     return nullptr;
