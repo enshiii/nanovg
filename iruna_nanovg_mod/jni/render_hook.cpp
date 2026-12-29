@@ -469,6 +469,46 @@ void hook_EnemyDataAddDealDamage(void* instance, int32_t dmg) {
     if (orig_EnemyDataAddDealDamage) orig_EnemyDataAddDealDamage(instance, dmg);
 }
 
+
+// Audit-only hooks for chat/notice log sinks (log-only, passthrough)
+constexpr uintptr_t kRvaAddSystemChatLog      = 0x254F700; // FromJNI.ChatLog$$AddSystemChatLog
+constexpr uintptr_t kRvaAddIdiomLog           = 0x254F8EC; // FromJNI.ChatLog$$AddIdiomLog
+constexpr uintptr_t kRvaReceiveNoticeChatLog  = 0x220FE38; // ClientSocket$$ReceiveNoticeChatLog
+
+void (*orig_AddSystemChatLog)(void* a0, void* a1, void* a2) = nullptr;
+void (*orig_AddIdiomLog)(void* a0, void* a1, void* a2) = nullptr;
+void (*orig_ReceiveNoticeChatLog)(void* instance, uint16_t packetId, void* packet) = nullptr;
+
+void hook_AddSystemChatLog(void* a0, void* a1, void* a2) {
+    static std::atomic<uint64_t> c{0};
+    uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 40) {
+        LOGI("SYS_CHAT_AUDIT #%llu a0=%p a1=%p a2=%p",
+             static_cast<unsigned long long>(n), a0, a1, a2);
+    }
+    if (orig_AddSystemChatLog) orig_AddSystemChatLog(a0, a1, a2);
+}
+
+void hook_AddIdiomLog(void* a0, void* a1, void* a2) {
+    static std::atomic<uint64_t> c{0};
+    uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 40) {
+        LOGI("IDIOM_LOG_AUDIT #%llu a0=%p a1=%p a2=%p",
+             static_cast<unsigned long long>(n), a0, a1, a2);
+    }
+    if (orig_AddIdiomLog) orig_AddIdiomLog(a0, a1, a2);
+}
+
+void hook_ReceiveNoticeChatLog(void* instance, uint16_t packetId, void* packet) {
+    static std::atomic<uint64_t> c{0};
+    uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 40) {
+        LOGI("NOTICE_CHAT_AUDIT #%llu inst=%p pktId=%u pkt=%p",
+             static_cast<unsigned long long>(n), instance, static_cast<unsigned int>(packetId), packet);
+    }
+    if (orig_ReceiveNoticeChatLog) orig_ReceiveNoticeChatLog(instance, packetId, packet);
+}
+
 // Optional audit-only hook for VicinageManager.CheckIsUUIDSummonedMonster (set RVA from script.json)
 constexpr uintptr_t kRvaCheckIsUUIDSummonedMonster = 0x2726bc0;
 bool (*orig_CheckIsUUIDSummonedMonster)(void* instance, int32_t uuid) = nullptr;
@@ -1993,6 +2033,24 @@ int retOnlyPktImp = DobbyHook(reinterpret_cast<void*>(base + kRvaClientOnlyPacke
                               reinterpret_cast<void*>(hook_EnemyDataAddDealDamage),
                               reinterpret_cast<void**>(&orig_EnemyDataAddDealDamage));
             LOGI("DobbyHook EnemyData.AddDealDamage ret=%d", r);
+        }
+        if (kRvaAddSystemChatLog != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaAddSystemChatLog),
+                              reinterpret_cast<void*>(hook_AddSystemChatLog),
+                              reinterpret_cast<void**>(&orig_AddSystemChatLog));
+            LOGI("DobbyHook ChatLog.AddSystemChatLog ret=%d", r);
+        }
+        if (kRvaAddIdiomLog != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaAddIdiomLog),
+                              reinterpret_cast<void*>(hook_AddIdiomLog),
+                              reinterpret_cast<void**>(&orig_AddIdiomLog));
+            LOGI("DobbyHook ChatLog.AddIdiomLog ret=%d", r);
+        }
+        if (kRvaReceiveNoticeChatLog != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaReceiveNoticeChatLog),
+                              reinterpret_cast<void*>(hook_ReceiveNoticeChatLog),
+                              reinterpret_cast<void**>(&orig_ReceiveNoticeChatLog));
+            LOGI("DobbyHook ClientSocket.ReceiveNoticeChatLog ret=%d", r);
         }
     LOGI("Game hooks done");
     return nullptr;
