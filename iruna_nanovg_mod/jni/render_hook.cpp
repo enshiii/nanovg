@@ -510,43 +510,75 @@ void hook_ReceiveNoticeChatLog(void* instance, uint16_t packetId, void* packet) 
 }
 
 
-// Audit-only hooks for Model.Familiar AI runtime (log-only, passthrough, no repeat)
-constexpr uintptr_t kRvaFamiliarActionUseSkill       = 0x232FBCC; // Model.Familiar$$actionUseSkill
-constexpr uintptr_t kRvaFamiliarActionAI             = 0x232F49C; // Model.Familiar$$ActionAI
-constexpr uintptr_t kRvaFamiliarPrepCmdSkillUse      = 0x2331718; // Model.Familiar$$preparationCommandSkillUse
+// Controlled 1x repeat test for Model.Familiar$$ActionAI (bool ActionAI()) with re-entry guard
+constexpr uintptr_t kRvaFamiliarActionAI_Test       = 0x232F49C; // Model.Familiar$$ActionAI (private bool ActionAI())
+constexpr uintptr_t kRvaFamiliarActionUseSkill_Sig    = 0x232FBCC; // Model.Familiar$$actionUseSkill (private bool actionUseSkill(int skillNo))
+constexpr uintptr_t kRvaFamiliarPrepCmdSkillUse_Sig   = 0x2331718; // Model.Familiar$$preparationCommandSkillUse (public void preparationCommandSkillUse(int skillID))
 
-void (*orig_FamiliarActionUseSkill)(void* instance, void* a1, void* a2) = nullptr;
-void (*orig_FamiliarActionAI)(void* instance, void* a1, void* a2) = nullptr;
-void (*orig_FamiliarPrepCmdSkillUse)(void* instance, void* a1, void* a2) = nullptr;
+bool (*orig_FamiliarActionAI_Bool)(void* instance) = nullptr;
+bool (*orig_FamiliarActionUseSkill_Sig)(void* instance, int32_t skillNo) = nullptr;
+void (*orig_FamiliarPrepCmdSkillUse_Sig)(void* instance, int32_t skillID) = nullptr;
 
-void hook_FamiliarActionUseSkill(void* instance, void* a1, void* a2) {
+std::atomic<bool> g_fam_action_ai_repeat_1x{true};
+std::atomic<uint64_t> g_fam_extra_calls_total{0};
+constexpr uint64_t kFamExtraCallsCap = 120; // Safety cap per session
+
+bool hook_FamiliarActionAI_Bool(void* instance) {
     static std::atomic<uint64_t> c{0};
     uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (n <= 40) {
-        LOGI("FAM_SKILL_AUDIT #%llu inst=%p a1=%p a2=%p",
-             static_cast<unsigned long long>(n), instance, a1, a2);
+
+    thread_local bool in_action_ai = false;
+    bool res = false;
+
+    if (orig_FamiliarActionAI_Bool) {
+        if (!in_action_ai) {
+            in_action_ai = true;
+            res = orig_FamiliarActionAI_Bool(instance);
+
+            if (g_fam_action_ai_repeat_1x.load(std::memory_order_relaxed) && instance != nullptr) {
+                uint64_t extra_idx = g_fam_extra_calls_total.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (extra_idx <= kFamExtraCallsCap) {
+                    bool extra_res = orig_FamiliarActionAI_Bool(instance);
+                    if (n <= 40) {
+                        LOGI("FAM_AI_1X_TEST #%llu inst=%p orig=%d extra=%d totalExtra=%llu",
+                             static_cast<unsigned long long>(n), instance, res ? 1 : 0, extra_res ? 1 : 0,
+                             static_cast<unsigned long long>(extra_idx));
+                    }
+                } else if (n <= 40) {
+                    LOGI("FAM_AI_1X_CAP #%llu inst=%p orig=%d",
+                         static_cast<unsigned long long>(n), instance, res ? 1 : 0);
+                }
+            } else if (n <= 40) {
+                LOGI("FAM_AI_AUDIT_BOOL #%llu inst=%p orig=%d",
+                     static_cast<unsigned long long>(n), instance, res ? 1 : 0);
+            }
+            in_action_ai = false;
+        } else {
+            res = orig_FamiliarActionAI_Bool(instance);
+        }
     }
-    if (orig_FamiliarActionUseSkill) orig_FamiliarActionUseSkill(instance, a1, a2);
+    return res;
 }
 
-void hook_FamiliarActionAI(void* instance, void* a1, void* a2) {
+bool hook_FamiliarActionUseSkill_Sig(void* instance, int32_t skillNo) {
     static std::atomic<uint64_t> c{0};
     uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 40) {
-        LOGI("FAM_AI_AUDIT #%llu inst=%p a1=%p a2=%p",
-             static_cast<unsigned long long>(n), instance, a1, a2);
+        LOGI("FAM_SKILL_SIG_AUDIT #%llu inst=%p skillNo=%d",
+             static_cast<unsigned long long>(n), instance, skillNo);
     }
-    if (orig_FamiliarActionAI) orig_FamiliarActionAI(instance, a1, a2);
+    if (orig_FamiliarActionUseSkill_Sig) return orig_FamiliarActionUseSkill_Sig(instance, skillNo);
+    return false;
 }
 
-void hook_FamiliarPrepCmdSkillUse(void* instance, void* a1, void* a2) {
+void hook_FamiliarPrepCmdSkillUse_Sig(void* instance, int32_t skillID) {
     static std::atomic<uint64_t> c{0};
     uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 40) {
-        LOGI("FAM_PREP_AUDIT #%llu inst=%p a1=%p a2=%p",
-             static_cast<unsigned long long>(n), instance, a1, a2);
+        LOGI("FAM_PREP_SIG_AUDIT #%llu inst=%p skillID=%d",
+             static_cast<unsigned long long>(n), instance, skillID);
     }
-    if (orig_FamiliarPrepCmdSkillUse) orig_FamiliarPrepCmdSkillUse(instance, a1, a2);
+    if (orig_FamiliarPrepCmdSkillUse_Sig) orig_FamiliarPrepCmdSkillUse_Sig(instance, skillID);
 }
 
 // Optional audit-only hook for VicinageManager.CheckIsUUIDSummonedMonster (set RVA from script.json)
@@ -2092,23 +2124,23 @@ int retOnlyPktImp = DobbyHook(reinterpret_cast<void*>(base + kRvaClientOnlyPacke
                               reinterpret_cast<void**>(&orig_ReceiveNoticeChatLog));
             LOGI("DobbyHook ClientSocket.ReceiveNoticeChatLog ret=%d", r);
         }
-        if (kRvaFamiliarActionUseSkill != 0) {
-            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaFamiliarActionUseSkill),
-                              reinterpret_cast<void*>(hook_FamiliarActionUseSkill),
-                              reinterpret_cast<void**>(&orig_FamiliarActionUseSkill));
-            LOGI("DobbyHook Familiar.actionUseSkill ret=%d", r);
+        if (kRvaFamiliarActionAI_Test != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaFamiliarActionAI_Test),
+                              reinterpret_cast<void*>(hook_FamiliarActionAI_Bool),
+                              reinterpret_cast<void**>(&orig_FamiliarActionAI_Bool));
+            LOGI("DobbyHook Familiar.ActionAI(bool,1x) ret=%d", r);
         }
-        if (kRvaFamiliarActionAI != 0) {
-            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaFamiliarActionAI),
-                              reinterpret_cast<void*>(hook_FamiliarActionAI),
-                              reinterpret_cast<void**>(&orig_FamiliarActionAI));
-            LOGI("DobbyHook Familiar.ActionAI ret=%d", r);
+        if (kRvaFamiliarActionUseSkill_Sig != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaFamiliarActionUseSkill_Sig),
+                              reinterpret_cast<void*>(hook_FamiliarActionUseSkill_Sig),
+                              reinterpret_cast<void**>(&orig_FamiliarActionUseSkill_Sig));
+            LOGI("DobbyHook Familiar.actionUseSkill(int) ret=%d", r);
         }
-        if (kRvaFamiliarPrepCmdSkillUse != 0) {
-            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaFamiliarPrepCmdSkillUse),
-                              reinterpret_cast<void*>(hook_FamiliarPrepCmdSkillUse),
-                              reinterpret_cast<void**>(&orig_FamiliarPrepCmdSkillUse));
-            LOGI("DobbyHook Familiar.preparationCommandSkillUse ret=%d", r);
+        if (kRvaFamiliarPrepCmdSkillUse_Sig != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaFamiliarPrepCmdSkillUse_Sig),
+                              reinterpret_cast<void*>(hook_FamiliarPrepCmdSkillUse_Sig),
+                              reinterpret_cast<void**>(&orig_FamiliarPrepCmdSkillUse_Sig));
+            LOGI("DobbyHook Familiar.preparationCommandSkillUse(int) ret=%d", r);
         }
     LOGI("Game hooks done");
     return nullptr;
