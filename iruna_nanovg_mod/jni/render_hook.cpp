@@ -664,8 +664,6 @@ void hook_ClientSocket_PetAttack(void* instance, int32_t uuid) {
     g_in_summon_repeat_guard = true;
     orig_ClientSocket_PetAttack(instance, uuid);
 
-    (void)extra_target;
-    (void)cap;
     if (n <= 30) {
         LOGI("PET_ATK_AUDIT #%llu inst=%p uuid=%d",
              static_cast<unsigned long long>(n), instance, uuid);
