@@ -541,49 +541,7 @@ bool hook_FamiliarActionAI_Bool(void* instance) {
             in_action_ai = true;
             res = orig_FamiliarActionAI_Bool(instance);
 
-            bool enabled = g_fam_action_ai_repeat_1x.load(std::memory_order_relaxed) ||
-                           g_summon_ai_1x_enabled.load(std::memory_order_relaxed);
-            if (g_summon_extra_calls_total.load(std::memory_order_relaxed) == 0 &&
-                g_fam_extra_calls_total.load(std::memory_order_relaxed) != 0) {
-                g_fam_extra_calls_total.store(0, std::memory_order_relaxed);
-            }
-            int rep_target = g_summon_action_ai_repeat_count.load(std::memory_order_relaxed);
-            if (rep_target < 0) rep_target = 0;
-            if (rep_target > 20) rep_target = 20;
-
-            if (enabled && rep_target > 0 && instance != nullptr) {
-                uint64_t menu_cap = g_summon_extra_calls_cap.load(std::memory_order_relaxed);
-                g_fam_extra_calls_cap.store(menu_cap, std::memory_order_relaxed);
-                uint64_t cur_cap = menu_cap;
-                int done_extra = 0;
-                bool last_extra_res = false;
-                uint64_t last_extra_idx = 0;
-                bool hit_cap = false;
-
-                for (int i = 0; i < rep_target; ++i) {
-                    uint64_t extra_idx = g_fam_extra_calls_total.fetch_add(1, std::memory_order_relaxed) + 1;
-                    g_summon_extra_calls_total.store(extra_idx, std::memory_order_relaxed);
-                    if (cur_cap != 0 && extra_idx > cur_cap) {
-                        g_fam_extra_calls_total.fetch_sub(1, std::memory_order_relaxed);
-                        hit_cap = true;
-                        break;
-                    }
-                    last_extra_res = orig_FamiliarActionAI_Bool(instance);
-                    last_extra_idx = extra_idx;
-                    done_extra++;
-                }
-
-                if (n <= 40) {
-                    if (hit_cap && done_extra == 0) {
-                        LOGI("FAM_AI_REP_CAP #%llu inst=%p orig=%d",
-                             static_cast<unsigned long long>(n), instance, res ? 1 : 0);
-                    } else {
-                        LOGI("FAM_AI_REP_TEST #%llu inst=%p orig=%d rep=%d/%d lastExtra=%d totalExtra=%llu",
-                             static_cast<unsigned long long>(n), instance, res ? 1 : 0, done_extra, rep_target,
-                             last_extra_res ? 1 : 0, static_cast<unsigned long long>(last_extra_idx));
-                    }
-                }
-            } else if (n <= 40) {
+            if (n <= 40) {
                 LOGI("FAM_AI_AUDIT_BOOL #%llu inst=%p orig=%d",
                      static_cast<unsigned long long>(n), instance, res ? 1 : 0);
             }
@@ -598,12 +556,62 @@ bool hook_FamiliarActionAI_Bool(void* instance) {
 bool hook_FamiliarActionUseSkill_Sig(void* instance, int32_t skillNo) {
     static std::atomic<uint64_t> c{0};
     uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (n <= 40) {
-        LOGI("FAM_SKILL_SIG_AUDIT #%llu inst=%p skillNo=%d",
-             static_cast<unsigned long long>(n), instance, skillNo);
+    thread_local bool in_fam_skill = false;
+    bool res = false;
+
+    if (orig_FamiliarActionUseSkill_Sig) {
+        if (!in_fam_skill) {
+            in_fam_skill = true;
+            res = orig_FamiliarActionUseSkill_Sig(instance, skillNo);
+
+            bool enabled = isLoggedInAtomic() &&
+                           (g_fam_action_ai_repeat_1x.load(std::memory_order_relaxed) ||
+                            g_summon_ai_1x_enabled.load(std::memory_order_relaxed));
+            if (g_summon_extra_calls_total.load(std::memory_order_relaxed) == 0 &&
+                g_fam_extra_calls_total.load(std::memory_order_relaxed) != 0) {
+                g_fam_extra_calls_total.store(0, std::memory_order_relaxed);
+            }
+            int rep_target = g_summon_action_ai_repeat_count.load(std::memory_order_relaxed);
+            if (rep_target < 0) rep_target = 0;
+            if (rep_target > 10) rep_target = 10;
+
+            if (enabled && rep_target > 0 && instance != nullptr) {
+                uint64_t menu_cap = g_summon_extra_calls_cap.load(std::memory_order_relaxed);
+                g_fam_extra_calls_cap.store(menu_cap, std::memory_order_relaxed);
+                int done_extra = 0;
+                bool last_extra_res = false;
+                uint64_t last_extra_idx = 0;
+                bool hit_cap = false;
+
+                for (int i = 0; i < rep_target; ++i) {
+                    uint64_t extra_idx = g_fam_extra_calls_total.fetch_add(1, std::memory_order_relaxed) + 1;
+                    g_summon_extra_calls_total.store(extra_idx, std::memory_order_relaxed);
+                    if (menu_cap != 0 && extra_idx > menu_cap) {
+                        g_fam_extra_calls_total.fetch_sub(1, std::memory_order_relaxed);
+                        hit_cap = true;
+                        break;
+                    }
+                    last_extra_res = orig_FamiliarActionUseSkill_Sig(instance, skillNo);
+                    last_extra_idx = extra_idx;
+                    done_extra++;
+                }
+
+                if (n <= 40) {
+                    LOGI("FAM_SKILL_SIG_REP #%llu inst=%p skillNo=%d orig=%d rep=%d/%d lastExtra=%d capHit=%d totalExtra=%llu",
+                         static_cast<unsigned long long>(n), instance, skillNo, res ? 1 : 0,
+                         done_extra, rep_target, last_extra_res ? 1 : 0, hit_cap ? 1 : 0,
+                         static_cast<unsigned long long>(last_extra_idx));
+                }
+            } else if (n <= 40) {
+                LOGI("FAM_SKILL_SIG_AUDIT #%llu inst=%p skillNo=%d orig=%d",
+                     static_cast<unsigned long long>(n), instance, skillNo, res ? 1 : 0);
+            }
+            in_fam_skill = false;
+        } else {
+            res = orig_FamiliarActionUseSkill_Sig(instance, skillNo);
+        }
     }
-    if (orig_FamiliarActionUseSkill_Sig) return orig_FamiliarActionUseSkill_Sig(instance, skillNo);
-    return false;
+    return res;
 }
 
 void hook_FamiliarPrepCmdSkillUse_Sig(void* instance, int32_t skillID) {
@@ -638,12 +646,58 @@ void (*orig_ClientSocket_FamiliarUseSkill)(void* instance, int32_t sIndex, int32
 void hook_ClientSocket_FamiliarUseSkill(void* instance, int32_t sIndex, int32_t fIndex) {
     static std::atomic<uint64_t> famLogCount{0};
     uint64_t n = famLogCount.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (n <= 30) {
-        LOGI("FAM_SKILL #%llu inst=%p sIndex=%d fIndex=%d",
-             static_cast<unsigned long long>(n), instance, sIndex, fIndex);
-    }
+    thread_local bool in_sock_fam_skill = false;
+
     if (orig_ClientSocket_FamiliarUseSkill) {
-        orig_ClientSocket_FamiliarUseSkill(instance, sIndex, fIndex);
+        if (!in_sock_fam_skill) {
+            in_sock_fam_skill = true;
+            orig_ClientSocket_FamiliarUseSkill(instance, sIndex, fIndex);
+
+            bool enabled = isLoggedInAtomic() &&
+                           (g_fam_action_ai_repeat_1x.load(std::memory_order_relaxed) ||
+                            g_summon_ai_1x_enabled.load(std::memory_order_relaxed));
+            if (g_summon_extra_calls_total.load(std::memory_order_relaxed) == 0 &&
+                g_fam_extra_calls_total.load(std::memory_order_relaxed) != 0) {
+                g_fam_extra_calls_total.store(0, std::memory_order_relaxed);
+            }
+            int rep_target = g_summon_action_ai_repeat_count.load(std::memory_order_relaxed);
+            if (rep_target < 0) rep_target = 0;
+            if (rep_target > 10) rep_target = 10;
+
+            if (enabled && rep_target > 0 && instance != nullptr) {
+                uint64_t menu_cap = g_summon_extra_calls_cap.load(std::memory_order_relaxed);
+                g_fam_extra_calls_cap.store(menu_cap, std::memory_order_relaxed);
+                int done_extra = 0;
+                uint64_t last_extra_idx = 0;
+                bool hit_cap = false;
+
+                for (int i = 0; i < rep_target; ++i) {
+                    uint64_t extra_idx = g_fam_extra_calls_total.fetch_add(1, std::memory_order_relaxed) + 1;
+                    g_summon_extra_calls_total.store(extra_idx, std::memory_order_relaxed);
+                    if (menu_cap != 0 && extra_idx > menu_cap) {
+                        g_fam_extra_calls_total.fetch_sub(1, std::memory_order_relaxed);
+                        hit_cap = true;
+                        break;
+                    }
+                    orig_ClientSocket_FamiliarUseSkill(instance, sIndex, fIndex);
+                    last_extra_idx = extra_idx;
+                    done_extra++;
+                }
+
+                if (n <= 30) {
+                    LOGI("FAM_SKILL_REP #%llu inst=%p sIndex=%d fIndex=%d rep=%d/%d capHit=%d totalExtra=%llu",
+                         static_cast<unsigned long long>(n), instance, sIndex, fIndex,
+                         done_extra, rep_target, hit_cap ? 1 : 0,
+                         static_cast<unsigned long long>(last_extra_idx));
+                }
+            } else if (n <= 30) {
+                LOGI("FAM_SKILL #%llu inst=%p sIndex=%d fIndex=%d",
+                     static_cast<unsigned long long>(n), instance, sIndex, fIndex);
+            }
+            in_sock_fam_skill = false;
+        } else {
+            orig_ClientSocket_FamiliarUseSkill(instance, sIndex, fIndex);
+        }
     }
 }
 
