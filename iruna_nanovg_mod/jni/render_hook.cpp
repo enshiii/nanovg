@@ -513,15 +513,21 @@ void hook_ReceiveNoticeChatLog(void* instance, uint16_t packetId, void* packet) 
 
 
 // Controlled ActionAI repeat for Model.Familiar (basic attack + skill) with unified re-entry guard
-constexpr uintptr_t kRvaFamiliarActionAI_Test       = 0x232F49C; // Model.Familiar$$ActionAI (private bool ActionAI())
-constexpr uintptr_t kRvaFamiliarActionUseSkill_Sig    = 0x232FBCC; // Model.Familiar$$actionUseSkill (private bool actionUseSkill(int skillNo))
+constexpr uintptr_t kRvaFamiliarActionAI_Test       = 0x232F39C; // Model.Familiar$$ActionAI (verified from Dump1/script.json) // Model.Familiar$$ActionAI (private bool ActionAI())
+constexpr uintptr_t kRvaFamiliarActionUseSkill_Sig    = 0x232FACC; // Model.Familiar$$actionUseSkill (verified from Dump1/script.json) // Model.Familiar$$actionUseSkill (private bool actionUseSkill(int skillNo))
 constexpr uintptr_t kRvaFamiliarPrepCmdSkillUse_Sig   = 0x2331718; // Model.Familiar$$preparationCommandSkillUse (public void preparationCommandSkillUse(int skillID))
 constexpr uintptr_t kRvaClientSocketPetAttack_Sig     = 0x22C43D0; // ClientSocket$$PetAttack (from script.json)
+constexpr uintptr_t kRvaPetIntelligenceUpdateDelay  = 0x2228454; // PetMonster.PetIntelligence$$UpdateDelay (verified)
+constexpr uintptr_t kRvaFamiliarActionAttack_Sig    = 0x232F644; // Model.Familiar$$actionAttack (verified)
+constexpr uintptr_t kRvaVicinageIsSummonedUuid_Sig  = 0x2369124; // Model.Vicinage$$IsSummonedMonsterUUID (verified)
 
 bool (*orig_FamiliarActionAI_Bool)(void* instance) = nullptr;
 bool (*orig_FamiliarActionUseSkill_Sig)(void* instance, int32_t skillNo) = nullptr;
 void (*orig_FamiliarPrepCmdSkillUse_Sig)(void* instance, int32_t skillID) = nullptr;
 void (*orig_ClientSocket_PetAttack)(void* instance, int32_t uuid) = nullptr;
+void (*orig_PetIntelligence_UpdateDelay)(void* instance, const void* method) = nullptr;
+bool (*orig_FamiliarActionAttack_Sig)(void* instance, const void* method) = nullptr;
+bool (*orig_Vicinage_IsSummonedUuid_Sig)(int32_t uuid, const void* method) = nullptr;
 
 std::atomic<bool> g_fam_action_ai_repeat_1x{false};
 std::atomic<uintptr_t> g_last_familiar_inst{0};
@@ -686,6 +692,39 @@ void hook_ClientSocket_PetAttack(void* instance, int32_t uuid) {
         }
     }
     g_in_summon_repeat_guard = false;
+}
+
+void hook_PetIntelligence_UpdateDelay(void* instance, const void* method) {
+    static std::atomic<uint64_t> c{0};
+    uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
+    uintptr_t addr = 0;
+    if (is_valid_ptr(instance, addr) && n <= 30) {
+        LOGI("PET_DELAY_AUDIT #%llu inst=0x%llx", static_cast<unsigned long long>(n), static_cast<unsigned long long>(addr));
+    }
+    if (orig_PetIntelligence_UpdateDelay) orig_PetIntelligence_UpdateDelay(instance, method);
+}
+
+bool hook_FamiliarActionAttack_Sig(void* instance, const void* method) {
+    static std::atomic<uint64_t> c{0};
+    uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
+    uintptr_t addr = 0;
+    if (is_valid_ptr(instance, addr)) g_last_familiar_inst.store(addr, std::memory_order_release);
+    if (!orig_FamiliarActionAttack_Sig) return false;
+    bool res = orig_FamiliarActionAttack_Sig(instance, method);
+    if (n <= 40) {
+        LOGI("FAM_ATK_AUDIT #%llu inst=%p orig=%d", static_cast<unsigned long long>(n), instance, res ? 1 : 0);
+    }
+    return res;
+}
+
+bool hook_Vicinage_IsSummonedUuid_Sig(int32_t uuid, const void* method) {
+    bool res = orig_Vicinage_IsSummonedUuid_Sig ? orig_Vicinage_IsSummonedUuid_Sig(uuid, method) : false;
+    static std::atomic<uint64_t> c{0};
+    uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 30) {
+        LOGI("VIC_UUID_SIG_AUDIT #%llu uuid=%d -> %d", static_cast<unsigned long long>(n), uuid, res ? 1 : 0);
+    }
+    return res;
 }
 
 void hook_FamiliarPrepCmdSkillUse_Sig(void* instance, int32_t skillID) {
@@ -2293,6 +2332,24 @@ int retOnlyPktImp = DobbyHook(reinterpret_cast<void*>(base + kRvaClientOnlyPacke
                               reinterpret_cast<void*>(hook_ClientSocket_PetAttack),
                               reinterpret_cast<void**>(&orig_ClientSocket_PetAttack));
             LOGI("DobbyHook ClientSocket.PetAttack ret=%d", r);
+        }
+        if (kRvaPetIntelligenceUpdateDelay != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaPetIntelligenceUpdateDelay),
+                              reinterpret_cast<void*>(hook_PetIntelligence_UpdateDelay),
+                              reinterpret_cast<void**>(&orig_PetIntelligence_UpdateDelay));
+            LOGI("DobbyHook PetIntelligence.UpdateDelay ret=%d", r);
+        }
+        if (kRvaFamiliarActionAttack_Sig != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaFamiliarActionAttack_Sig),
+                              reinterpret_cast<void*>(hook_FamiliarActionAttack_Sig),
+                              reinterpret_cast<void**>(&orig_FamiliarActionAttack_Sig));
+            LOGI("DobbyHook Familiar.actionAttack ret=%d", r);
+        }
+        if (kRvaVicinageIsSummonedUuid_Sig != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaVicinageIsSummonedUuid_Sig),
+                              reinterpret_cast<void*>(hook_Vicinage_IsSummonedUuid_Sig),
+                              reinterpret_cast<void**>(&orig_Vicinage_IsSummonedUuid_Sig));
+            LOGI("DobbyHook Vicinage.IsSummonedMonsterUUID ret=%d", r);
         }
     LOGI("Game hooks done");
     return nullptr;
