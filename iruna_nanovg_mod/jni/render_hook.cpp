@@ -759,6 +759,8 @@ void* hook_Player_get_Instance() {
         if (is_valid_ptr(player, addr)) {
                 }
         return player;
+    }
+    return nullptr;
 }
 
 void hook_Player_Move(void* instance) {
