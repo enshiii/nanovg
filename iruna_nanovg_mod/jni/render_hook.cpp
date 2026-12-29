@@ -45,6 +45,7 @@
 
 
 namespace {
+bool is_valid_ptr(void* instance, uintptr_t& outAddr);
 constexpr const char* kTargetLibName = "libil2cpp.so";
 
 constexpr uintptr_t PLAYER_IS_FLY_OFFSET = 0xC0;
