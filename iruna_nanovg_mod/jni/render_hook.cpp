@@ -509,6 +509,46 @@ void hook_ReceiveNoticeChatLog(void* instance, uint16_t packetId, void* packet) 
     if (orig_ReceiveNoticeChatLog) orig_ReceiveNoticeChatLog(instance, packetId, packet);
 }
 
+
+// Audit-only hooks for Model.Familiar AI runtime (log-only, passthrough, no repeat)
+constexpr uintptr_t kRvaFamiliarActionUseSkill       = 0x232FBCC; // Model.Familiar$$actionUseSkill
+constexpr uintptr_t kRvaFamiliarActionAI             = 0x232F49C; // Model.Familiar$$ActionAI
+constexpr uintptr_t kRvaFamiliarPrepCmdSkillUse      = 0x2331718; // Model.Familiar$$preparationCommandSkillUse
+
+void (*orig_FamiliarActionUseSkill)(void* instance, void* a1, void* a2) = nullptr;
+void (*orig_FamiliarActionAI)(void* instance, void* a1, void* a2) = nullptr;
+void (*orig_FamiliarPrepCmdSkillUse)(void* instance, void* a1, void* a2) = nullptr;
+
+void hook_FamiliarActionUseSkill(void* instance, void* a1, void* a2) {
+    static std::atomic<uint64_t> c{0};
+    uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 40) {
+        LOGI("FAM_SKILL_AUDIT #%llu inst=%p a1=%p a2=%p",
+             static_cast<unsigned long long>(n), instance, a1, a2);
+    }
+    if (orig_FamiliarActionUseSkill) orig_FamiliarActionUseSkill(instance, a1, a2);
+}
+
+void hook_FamiliarActionAI(void* instance, void* a1, void* a2) {
+    static std::atomic<uint64_t> c{0};
+    uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 40) {
+        LOGI("FAM_AI_AUDIT #%llu inst=%p a1=%p a2=%p",
+             static_cast<unsigned long long>(n), instance, a1, a2);
+    }
+    if (orig_FamiliarActionAI) orig_FamiliarActionAI(instance, a1, a2);
+}
+
+void hook_FamiliarPrepCmdSkillUse(void* instance, void* a1, void* a2) {
+    static std::atomic<uint64_t> c{0};
+    uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 40) {
+        LOGI("FAM_PREP_AUDIT #%llu inst=%p a1=%p a2=%p",
+             static_cast<unsigned long long>(n), instance, a1, a2);
+    }
+    if (orig_FamiliarPrepCmdSkillUse) orig_FamiliarPrepCmdSkillUse(instance, a1, a2);
+}
+
 // Optional audit-only hook for VicinageManager.CheckIsUUIDSummonedMonster (set RVA from script.json)
 constexpr uintptr_t kRvaCheckIsUUIDSummonedMonster = 0x2726bc0;
 bool (*orig_CheckIsUUIDSummonedMonster)(void* instance, int32_t uuid) = nullptr;
@@ -2051,6 +2091,24 @@ int retOnlyPktImp = DobbyHook(reinterpret_cast<void*>(base + kRvaClientOnlyPacke
                               reinterpret_cast<void*>(hook_ReceiveNoticeChatLog),
                               reinterpret_cast<void**>(&orig_ReceiveNoticeChatLog));
             LOGI("DobbyHook ClientSocket.ReceiveNoticeChatLog ret=%d", r);
+        }
+        if (kRvaFamiliarActionUseSkill != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaFamiliarActionUseSkill),
+                              reinterpret_cast<void*>(hook_FamiliarActionUseSkill),
+                              reinterpret_cast<void**>(&orig_FamiliarActionUseSkill));
+            LOGI("DobbyHook Familiar.actionUseSkill ret=%d", r);
+        }
+        if (kRvaFamiliarActionAI != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaFamiliarActionAI),
+                              reinterpret_cast<void*>(hook_FamiliarActionAI),
+                              reinterpret_cast<void**>(&orig_FamiliarActionAI));
+            LOGI("DobbyHook Familiar.ActionAI ret=%d", r);
+        }
+        if (kRvaFamiliarPrepCmdSkillUse != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaFamiliarPrepCmdSkillUse),
+                              reinterpret_cast<void*>(hook_FamiliarPrepCmdSkillUse),
+                              reinterpret_cast<void**>(&orig_FamiliarPrepCmdSkillUse));
+            LOGI("DobbyHook Familiar.preparationCommandSkillUse ret=%d", r);
         }
     LOGI("Game hooks done");
     return nullptr;
