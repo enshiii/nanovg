@@ -592,10 +592,14 @@ bool hook_FamiliarActionAI_Bool(void* instance) {
                 orig_FamiliarActionUseSkill_Sig(instance, skillNo);
                 done_extra++;
             }
-        } else {
+        } else if (orig_FamiliarPrepCmdSkillUse_Sig && skillNo > 0) {
             for (int i = 0; i < slots; ++i) {
-                if (orig_FamiliarActionAI_Bool(instance)) done_extra++;
+                orig_FamiliarPrepCmdSkillUse_Sig(instance, skillNo);
+                done_extra++;
             }
+        } else {
+            // Do not re-invoke ActionAI when skillNo==0; wait for actionUseSkill / FamiliarUseSkill
+            done_extra = 0;
         }
         if (n <= 40) {
             LOGI("FAM_AI_REP #%llu inst=%p skillNo=%d orig=%d extra=%d/%d capHit=%d total=%llu",
@@ -634,7 +638,7 @@ bool hook_FamiliarActionUseSkill_Sig(void* instance, int32_t skillNo) {
             last_extra_res = orig_FamiliarActionUseSkill_Sig(instance, skillNo);
             done_extra++;
         }
-        if (n <= 40) {
+        if (n <= 80) {
             LOGI("FAM_SKILL_SIG_REP #%llu inst=%p skillNo=%d orig=%d extra=%d/%d lastExtra=%d capHit=%d total=%llu",
                  static_cast<unsigned long long>(n), instance, skillNo, res ? 1 : 0,
                  done_extra, extra_target, last_extra_res ? 1 : 0, hit_cap ? 1 : 0,
@@ -718,7 +722,7 @@ void hook_ClientSocket_FamiliarUseSkill(void* instance, int32_t sIndex, int32_t 
     uint64_t n = famLogCount.fetch_add(1, std::memory_order_relaxed) + 1;
     if (!orig_ClientSocket_FamiliarUseSkill) return;
     orig_ClientSocket_FamiliarUseSkill(instance, sIndex, fIndex);
-    if (n <= 30) {
+    if (n <= 80) {
         LOGI("FAM_SKILL_AUDIT #%llu inst=%p sIndex=%d fIndex=%d guard=%d",
              static_cast<unsigned long long>(n), instance, sIndex, fIndex,
              g_in_summon_repeat_guard ? 1 : 0);
