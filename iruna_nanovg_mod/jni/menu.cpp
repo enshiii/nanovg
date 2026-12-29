@@ -169,6 +169,55 @@ void drawToggleRow(NVGcontext* vg, const PanelLayout& p, int rowIdx, const char*
              nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, value ? "ON" : "OFF");
 }
 
+void drawStepperRow(NVGcontext* vg, const PanelLayout& p, int rowIdx, const char* label,
+                    int value, int minVal, int maxVal, int font) {
+    float ry = p.startY + rowIdx * (p.rowH + p.rowGap);
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, p.contentX, ry, p.contentW, p.rowH, 6.0f);
+    nvgFillColor(vg, nvgRGBA(36, 42, 54, 220));
+    nvgFill(vg);
+
+    drawText(vg, font, p.contentX + 14.0f, ry + p.rowH * 0.5f + 5.0f, 15.0f * (p.rowH / 46.0f),
+             nvgRGBA(232, 238, 248, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, label);
+
+    float btnW = 46.0f;
+    float btnH = 28.0f;
+    float gap = 6.0f;
+    float valW = 54.0f;
+    float totalW = btnW * 2.0f + valW + gap * 2.0f;
+    float bx = p.contentX + p.contentW - totalW - 12.0f;
+    float by = ry + (p.rowH - btnH) * 0.5f;
+
+    // Minus button
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, bx, by, btnW, btnH, 5.0f);
+    nvgFillColor(vg, value > minVal ? nvgRGBA(62, 74, 96, 255) : nvgRGBA(42, 48, 60, 220));
+    nvgFill(vg);
+    drawText(vg, font, bx + btnW * 0.5f, by + btnH * 0.5f + 1.0f, 16.0f,
+             nvgRGBA(240, 245, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, "-");
+
+    // Value box
+    float vx = bx + btnW + gap;
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, vx, by, valW, btnH, 5.0f);
+    nvgFillColor(vg, nvgRGBA(24, 30, 40, 240));
+    nvgFill(vg);
+    char txt[24];
+    std::snprintf(txt, sizeof(txt), "%dx", value);
+    drawText(vg, font, vx + valW * 0.5f, by + btnH * 0.5f + 1.0f, 14.0f,
+             nvgRGBA(120, 210, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, txt);
+
+    // Plus button
+    float px = vx + valW + gap;
+    nvgBeginPath(vg);
+    nvgRoundedRect(vg, px, by, btnW, btnH, 5.0f);
+    nvgFillColor(vg, value < maxVal ? nvgRGBA(36, 128, 224, 255) : nvgRGBA(42, 48, 60, 220));
+    nvgFill(vg);
+    drawText(vg, font, px + btnW * 0.5f, by + btnH * 0.5f + 1.0f, 16.0f,
+             nvgRGBA(255, 255, 255, 255), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE, "+");
+}
+
+
 void drawSliderRow(NVGcontext* vg, const PanelLayout& p, int rowIdx, const char* label,
                    const char* valueText, float norm01, int font) {
     float ry = p.startY + rowIdx * (p.rowH + p.rowGap);
@@ -341,6 +390,8 @@ void initDefaultMenu(MenuState& state) {
     state.multiSkill = 1;
     state.bossLoop = false;
     state.howManyMonsterInBoss = 1;
+    state.summonAiRepeatEnabled = false;
+    state.summonAiRepeat = 1;
     state.menuAlpha = 0.92f;
     state.uiScale = 1.0f;
 
@@ -459,11 +510,36 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
                               state.selectedWarp == 0 ? "Queued Wind Ark" : "Queued Wind Ark Boss");
             }
         } else if (state.activeTab == 2) {
-            for (int i = 0; i < 6; ++i) {
+            for (int i = 0; i < 8; ++i) {
                 float ry = p.startY + i * (p.rowH + p.rowGap);
                 if (!hitRectPad(x, y, p.contentX, ry, p.contentW, p.rowH, rowPad)) continue;
                 if (i == 4) {
                     state.bossLoop = !state.bossLoop;
+                    break;
+                }
+                if (i == 6) {
+                    state.summonAiRepeatEnabled = !state.summonAiRepeatEnabled;
+                    g_summon_ai_1x_enabled.store(state.summonAiRepeatEnabled, std::memory_order_relaxed);
+                    break;
+                }
+                if (i == 7) {
+                    float btnW = 46.0f;
+                    float gap = 6.0f;
+                    float valW = 54.0f;
+                    float totalW = btnW * 2.0f + valW + gap * 2.0f;
+                    float bx = p.contentX + p.contentW - totalW - 12.0f;
+                    float vx = bx + btnW + gap;
+                    float px = vx + valW + gap;
+                    int cur = state.summonAiRepeat;
+                    if (x < vx) {
+                        cur = std::max(1, cur - 1);
+                    } else if (x >= px) {
+                        cur = std::min(10, cur + 1);
+                    } else {
+                        cur = (cur >= 10) ? 1 : (cur + 1);
+                    }
+                    state.summonAiRepeat = cur;
+                    g_summon_action_ai_repeat_count.store(cur, std::memory_order_relaxed);
                     break;
                 }
 
@@ -641,6 +717,8 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
         drawSliderRow(vg, p, 3, "UI Scale", sclTxt, (state.uiScale - 0.80f) / 0.45f, font);
         drawToggleRow(vg, p, 4, "Boss Loop", state.bossLoop, font);
         drawSliderRow(vg, p, 5, "How Many Monster In Boss", mobTxt, (state.howManyMonsterInBoss - 1) / 9.0f, font);
+        drawToggleRow(vg, p, 6, "Summon AI Repeat", state.summonAiRepeatEnabled, font);
+        drawStepperRow(vg, p, 7, "ActionAI Repeat", state.summonAiRepeat, 1, 10, font);
 
     } else {
         char expTxt[96];

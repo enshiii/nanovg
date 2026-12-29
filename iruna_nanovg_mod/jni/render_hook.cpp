@@ -1453,6 +1453,8 @@ void syncMenuStateToGame() {
     g_skillDelayEnabled.store(snap.skillDelay, std::memory_order_release);
     g_itemDelayEnabled.store(snap.itemDelay, std::memory_order_release);
     g_noCastTimeEnabled.store(snap.noCastTime, std::memory_order_release);
+    g_summon_ai_1x_enabled.store(snap.loggedIn && snap.summonAiRepeatEnabled, std::memory_order_release);
+    g_summon_action_ai_repeat_count.store(std::clamp(snap.summonAiRepeat, 1, 10), std::memory_order_release);
 
     if (!snap.loggedIn) {
         g_playerIsFly.store(false, std::memory_order_release);
