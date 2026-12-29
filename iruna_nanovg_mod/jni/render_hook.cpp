@@ -2172,8 +2172,6 @@ std::atomic<int> g_summon_action_ai_repeat_count{1};
 std::atomic<uint64_t>& g_summon_extra_calls_total = g_fam_extra_calls_total;
 std::atomic<uint64_t>& g_summon_extra_calls_cap = g_fam_extra_calls_cap;
 
-void ResetSummonAI1xCounter() {
-    g_fam_extra_calls_total.store(0, std::memory_order_relaxed);
 }
 
     return nullptr;
@@ -2289,4 +2287,7 @@ static void onLibraryLoad() {
 
     pthread_t tGame;
     pthread_create(&tGame, nullptr, gameHookThread, nullptr);
+}
+void ResetSummonAI1xCounter() {
+    g_fam_extra_calls_total.store(0, std::memory_order_relaxed);
 }

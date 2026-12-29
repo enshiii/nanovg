@@ -650,3 +650,5 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
                  nvgRGBA(232, 238, 248, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "Target: com.asobimo.iruna_en (arm64-v8a)");
         drawText(vg, font, p.contentX, p.startY + 42.0f, 14.0f,
                  nvgRGBA(175, 189, 210, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "Renderer: NanoVG GLES3 + DobbyHook");
+}
+}
