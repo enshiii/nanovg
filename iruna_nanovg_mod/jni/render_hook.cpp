@@ -511,16 +511,22 @@ void hook_ReceiveNoticeChatLog(void* instance, uint16_t packetId, void* packet) 
 
 
 
-// Controlled 1x repeat test for Model.Familiar$$ActionAI (bool ActionAI()) with re-entry guard
+// Controlled ActionAI repeat for Model.Familiar (basic attack + skill) with unified re-entry guard
 constexpr uintptr_t kRvaFamiliarActionAI_Test       = 0x232F49C; // Model.Familiar$$ActionAI (private bool ActionAI())
 constexpr uintptr_t kRvaFamiliarActionUseSkill_Sig    = 0x232FBCC; // Model.Familiar$$actionUseSkill (private bool actionUseSkill(int skillNo))
 constexpr uintptr_t kRvaFamiliarPrepCmdSkillUse_Sig   = 0x2331718; // Model.Familiar$$preparationCommandSkillUse (public void preparationCommandSkillUse(int skillID))
+constexpr uintptr_t kRvaClientSocketPetAttack_Sig     = 0x22C43D0; // ClientSocket$$PetAttack (from script.json)
 
 bool (*orig_FamiliarActionAI_Bool)(void* instance) = nullptr;
 bool (*orig_FamiliarActionUseSkill_Sig)(void* instance, int32_t skillNo) = nullptr;
 void (*orig_FamiliarPrepCmdSkillUse_Sig)(void* instance, int32_t skillID) = nullptr;
+void (*orig_ClientSocket_PetAttack)(void* instance, int32_t uuid) = nullptr;
 
 std::atomic<bool> g_fam_action_ai_repeat_1x{false};
+std::atomic<uintptr_t> g_last_familiar_inst{0};
+std::atomic<int32_t> g_last_familiar_skill_no{0};
+std::atomic<int32_t> g_last_pet_uuid{0};
+std::atomic<uintptr_t> g_last_pet_socket_inst{0};
 } // namespace
 
 std::atomic<uint64_t> g_fam_extra_calls_total{0};
@@ -528,90 +534,153 @@ std::atomic<uint64_t> g_fam_extra_calls_cap{120};
 
 namespace {
 constexpr uint64_t kFamExtraCallsCap = 120; // Safety cap per session
+thread_local bool g_in_summon_repeat_guard = false;
+
+static bool is_action_ai_repeat_active(int& out_extra_target, uint64_t& out_cap) {
+    bool enabled = isLoggedInAtomic() &&
+                   (g_fam_action_ai_repeat_1x.load(std::memory_order_relaxed) ||
+                    g_summon_ai_1x_enabled.load(std::memory_order_relaxed));
+    int rep = g_summon_action_ai_repeat_count.load(std::memory_order_relaxed);
+    if (rep < 1) rep = 1;
+    if (rep > 10) rep = 10;
+    out_extra_target = rep - 1;
+    out_cap = g_summon_extra_calls_cap.load(std::memory_order_relaxed);
+    g_fam_extra_calls_cap.store(out_cap, std::memory_order_relaxed);
+    return enabled && (out_extra_target > 0);
+}
+
+static int reserve_extra_slots(int requested, uint64_t cap, bool& out_hit_cap, uint64_t& out_last_idx) {
+    out_hit_cap = false;
+    out_last_idx = g_summon_extra_calls_total.load(std::memory_order_relaxed);
+    int granted = 0;
+    for (int i = 0; i < requested; ++i) {
+        uint64_t next_idx = g_summon_extra_calls_total.fetch_add(1, std::memory_order_acq_rel) + 1;
+        g_fam_extra_calls_total.store(next_idx, std::memory_order_relaxed);
+        if (cap != 0 && next_idx > cap) {
+            g_summon_extra_calls_total.fetch_sub(1, std::memory_order_acq_rel);
+            out_hit_cap = true;
+            break;
+        }
+        out_last_idx = next_idx;
+        granted++;
+    }
+    return granted;
+}
 
 bool hook_FamiliarActionAI_Bool(void* instance) {
     static std::atomic<uint64_t> c{0};
     uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
+    uintptr_t addr = 0;
+    if (is_valid_ptr(instance, addr)) g_last_familiar_inst.store(addr, std::memory_order_release);
+    if (!orig_FamiliarActionAI_Bool) return false;
+    if (g_in_summon_repeat_guard) return orig_FamiliarActionAI_Bool(instance);
 
-    thread_local bool in_action_ai = false;
-    bool res = false;
+    g_in_summon_repeat_guard = true;
+    bool res = orig_FamiliarActionAI_Bool(instance);
 
-    if (orig_FamiliarActionAI_Bool) {
-        if (!in_action_ai) {
-            in_action_ai = true;
-            res = orig_FamiliarActionAI_Bool(instance);
-
-            if (n <= 40) {
-                LOGI("FAM_AI_AUDIT_BOOL #%llu inst=%p orig=%d",
-                     static_cast<unsigned long long>(n), instance, res ? 1 : 0);
+    int extra_target = 0;
+    uint64_t cap = 0;
+    if (res && addr != 0 && is_action_ai_repeat_active(extra_target, cap)) {
+        int32_t skillNo = g_last_familiar_skill_no.load(std::memory_order_acquire);
+        bool hit_cap = false;
+        uint64_t last_idx = 0;
+        int slots = reserve_extra_slots(extra_target, cap, hit_cap, last_idx);
+        int done_extra = 0;
+        if (orig_FamiliarActionUseSkill_Sig && skillNo > 0) {
+            for (int i = 0; i < slots; ++i) {
+                orig_FamiliarActionUseSkill_Sig(instance, skillNo);
+                done_extra++;
             }
-            in_action_ai = false;
         } else {
-            res = orig_FamiliarActionAI_Bool(instance);
+            for (int i = 0; i < slots; ++i) {
+                if (orig_FamiliarActionAI_Bool(instance)) done_extra++;
+            }
         }
+        if (n <= 40) {
+            LOGI("FAM_AI_REP #%llu inst=%p skillNo=%d orig=%d extra=%d/%d capHit=%d total=%llu",
+                 static_cast<unsigned long long>(n), instance, skillNo, res ? 1 : 0,
+                 done_extra, extra_target, hit_cap ? 1 : 0, static_cast<unsigned long long>(last_idx));
+        }
+    } else if (n <= 40) {
+        LOGI("FAM_AI_AUDIT_BOOL #%llu inst=%p orig=%d",
+             static_cast<unsigned long long>(n), instance, res ? 1 : 0);
     }
+    g_in_summon_repeat_guard = false;
     return res;
 }
 
 bool hook_FamiliarActionUseSkill_Sig(void* instance, int32_t skillNo) {
     static std::atomic<uint64_t> c{0};
     uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
-    thread_local bool in_fam_skill = false;
-    bool res = false;
+    uintptr_t addr = 0;
+    if (is_valid_ptr(instance, addr)) g_last_familiar_inst.store(addr, std::memory_order_release);
+    if (skillNo > 0) g_last_familiar_skill_no.store(skillNo, std::memory_order_release);
+    if (!orig_FamiliarActionUseSkill_Sig) return false;
+    if (g_in_summon_repeat_guard) return orig_FamiliarActionUseSkill_Sig(instance, skillNo);
 
-    if (orig_FamiliarActionUseSkill_Sig) {
-        if (!in_fam_skill) {
-            in_fam_skill = true;
-            res = orig_FamiliarActionUseSkill_Sig(instance, skillNo);
+    g_in_summon_repeat_guard = true;
+    bool res = orig_FamiliarActionUseSkill_Sig(instance, skillNo);
 
-            bool enabled = isLoggedInAtomic() &&
-                           (g_fam_action_ai_repeat_1x.load(std::memory_order_relaxed) ||
-                            g_summon_ai_1x_enabled.load(std::memory_order_relaxed));
-            if (g_summon_extra_calls_total.load(std::memory_order_relaxed) == 0 &&
-                g_fam_extra_calls_total.load(std::memory_order_relaxed) != 0) {
-                g_fam_extra_calls_total.store(0, std::memory_order_relaxed);
-            }
-            int rep_target = g_summon_action_ai_repeat_count.load(std::memory_order_relaxed);
-            if (rep_target < 0) rep_target = 0;
-            if (rep_target > 10) rep_target = 10;
+    int extra_target = 0;
+    uint64_t cap = 0;
+    if (addr != 0 && is_action_ai_repeat_active(extra_target, cap)) {
+        bool hit_cap = false;
+        uint64_t last_idx = 0;
+        int slots = reserve_extra_slots(extra_target, cap, hit_cap, last_idx);
+        int done_extra = 0;
+        bool last_extra_res = false;
+        for (int i = 0; i < slots; ++i) {
+            last_extra_res = orig_FamiliarActionUseSkill_Sig(instance, skillNo);
+            done_extra++;
+        }
+        if (n <= 40) {
+            LOGI("FAM_SKILL_SIG_REP #%llu inst=%p skillNo=%d orig=%d extra=%d/%d lastExtra=%d capHit=%d total=%llu",
+                 static_cast<unsigned long long>(n), instance, skillNo, res ? 1 : 0,
+                 done_extra, extra_target, last_extra_res ? 1 : 0, hit_cap ? 1 : 0,
+                 static_cast<unsigned long long>(last_idx));
+        }
+    } else if (n <= 40) {
+        LOGI("FAM_SKILL_SIG_AUDIT #%llu inst=%p skillNo=%d orig=%d",
+             static_cast<unsigned long long>(n), instance, skillNo, res ? 1 : 0);
+    }
+    g_in_summon_repeat_guard = false;
+    return res;
+}
 
-            if (enabled && rep_target > 0 && instance != nullptr) {
-                uint64_t menu_cap = g_summon_extra_calls_cap.load(std::memory_order_relaxed);
-                g_fam_extra_calls_cap.store(menu_cap, std::memory_order_relaxed);
-                int done_extra = 0;
-                bool last_extra_res = false;
-                uint64_t last_extra_idx = 0;
-                bool hit_cap = false;
+void hook_ClientSocket_PetAttack(void* instance, int32_t uuid) {
+    static std::atomic<uint64_t> c{0};
+    uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
+    uintptr_t addr = 0;
+    if (is_valid_ptr(instance, addr)) g_last_pet_socket_inst.store(addr, std::memory_order_release);
+    if (uuid != 0) g_last_pet_uuid.store(uuid, std::memory_order_release);
+    if (!orig_ClientSocket_PetAttack) return;
+    if (g_in_summon_repeat_guard) {
+        orig_ClientSocket_PetAttack(instance, uuid);
+        return;
+    }
 
-                for (int i = 0; i < rep_target; ++i) {
-                    uint64_t extra_idx = g_fam_extra_calls_total.fetch_add(1, std::memory_order_relaxed) + 1;
-                    g_summon_extra_calls_total.store(extra_idx, std::memory_order_relaxed);
-                    if (menu_cap != 0 && extra_idx > menu_cap) {
-                        g_fam_extra_calls_total.fetch_sub(1, std::memory_order_relaxed);
-                        hit_cap = true;
-                        break;
-                    }
-                    last_extra_res = orig_FamiliarActionUseSkill_Sig(instance, skillNo);
-                    last_extra_idx = extra_idx;
-                    done_extra++;
-                }
+    g_in_summon_repeat_guard = true;
+    orig_ClientSocket_PetAttack(instance, uuid);
 
-                if (n <= 40) {
-                    LOGI("FAM_SKILL_SIG_REP #%llu inst=%p skillNo=%d orig=%d rep=%d/%d lastExtra=%d capHit=%d totalExtra=%llu",
-                         static_cast<unsigned long long>(n), instance, skillNo, res ? 1 : 0,
-                         done_extra, rep_target, last_extra_res ? 1 : 0, hit_cap ? 1 : 0,
-                         static_cast<unsigned long long>(last_extra_idx));
-                }
-            } else if (n <= 40) {
-                LOGI("FAM_SKILL_SIG_AUDIT #%llu inst=%p skillNo=%d orig=%d",
-                     static_cast<unsigned long long>(n), instance, skillNo, res ? 1 : 0);
-            }
-            in_fam_skill = false;
-        } else {
-            res = orig_FamiliarActionUseSkill_Sig(instance, skillNo);
+    int extra_target = 0;
+    uint64_t cap = 0;
+    if (addr != 0 && uuid != 0 && is_action_ai_repeat_active(extra_target, cap)) {
+        bool hit_cap = false;
+        uint64_t last_idx = 0;
+        int slots = reserve_extra_slots(extra_target, cap, hit_cap, last_idx);
+        int done_extra = 0;
+        for (int i = 0; i < slots; ++i) {
+            orig_ClientSocket_PetAttack(instance, uuid);
+            done_extra++;
+        }
+        if (n <= 30) {
+            LOGI("PET_ATK_REP #%llu inst=%p uuid=%d extra=%d/%d capHit=%d total=%llu",
+                 static_cast<unsigned long long>(n), instance, uuid,
+                 done_extra, extra_target, hit_cap ? 1 : 0,
+                 static_cast<unsigned long long>(last_idx));
         }
     }
-    return res;
+    g_in_summon_repeat_guard = false;
 }
 
 void hook_FamiliarPrepCmdSkillUse_Sig(void* instance, int32_t skillID) {
@@ -646,58 +715,32 @@ void (*orig_ClientSocket_FamiliarUseSkill)(void* instance, int32_t sIndex, int32
 void hook_ClientSocket_FamiliarUseSkill(void* instance, int32_t sIndex, int32_t fIndex) {
     static std::atomic<uint64_t> famLogCount{0};
     uint64_t n = famLogCount.fetch_add(1, std::memory_order_relaxed) + 1;
-    thread_local bool in_sock_fam_skill = false;
+    if (!orig_ClientSocket_FamiliarUseSkill) return;
+    orig_ClientSocket_FamiliarUseSkill(instance, sIndex, fIndex);
+    if (n <= 30) {
+        LOGI("FAM_SKILL_AUDIT #%llu inst=%p sIndex=%d fIndex=%d guard=%d",
+             static_cast<unsigned long long>(n), instance, sIndex, fIndex,
+             g_in_summon_repeat_guard ? 1 : 0);
+    }
+}
 
-    if (orig_ClientSocket_FamiliarUseSkill) {
-        if (!in_sock_fam_skill) {
-            in_sock_fam_skill = true;
-            orig_ClientSocket_FamiliarUseSkill(instance, sIndex, fIndex);
+// Audit-only hook for SkillLogManager.CommandSummonSkillLog (RVA 0x265D030)
+constexpr uintptr_t kRvaSkillLogCommandSummonSkillLog = 0x265D030;
+void (*orig_SkillLog_CommandSummonSkillLog)(
+    void* instance, void* summonLogKey, void* summonLogValue,
+    int32_t effectDelay, void* skl, void* skillExercise) = nullptr;
 
-            bool enabled = isLoggedInAtomic() &&
-                           (g_fam_action_ai_repeat_1x.load(std::memory_order_relaxed) ||
-                            g_summon_ai_1x_enabled.load(std::memory_order_relaxed));
-            if (g_summon_extra_calls_total.load(std::memory_order_relaxed) == 0 &&
-                g_fam_extra_calls_total.load(std::memory_order_relaxed) != 0) {
-                g_fam_extra_calls_total.store(0, std::memory_order_relaxed);
-            }
-            int rep_target = g_summon_action_ai_repeat_count.load(std::memory_order_relaxed);
-            if (rep_target < 0) rep_target = 0;
-            if (rep_target > 10) rep_target = 10;
-
-            if (enabled && rep_target > 0 && instance != nullptr) {
-                uint64_t menu_cap = g_summon_extra_calls_cap.load(std::memory_order_relaxed);
-                g_fam_extra_calls_cap.store(menu_cap, std::memory_order_relaxed);
-                int done_extra = 0;
-                uint64_t last_extra_idx = 0;
-                bool hit_cap = false;
-
-                for (int i = 0; i < rep_target; ++i) {
-                    uint64_t extra_idx = g_fam_extra_calls_total.fetch_add(1, std::memory_order_relaxed) + 1;
-                    g_summon_extra_calls_total.store(extra_idx, std::memory_order_relaxed);
-                    if (menu_cap != 0 && extra_idx > menu_cap) {
-                        g_fam_extra_calls_total.fetch_sub(1, std::memory_order_relaxed);
-                        hit_cap = true;
-                        break;
-                    }
-                    orig_ClientSocket_FamiliarUseSkill(instance, sIndex, fIndex);
-                    last_extra_idx = extra_idx;
-                    done_extra++;
-                }
-
-                if (n <= 30) {
-                    LOGI("FAM_SKILL_REP #%llu inst=%p sIndex=%d fIndex=%d rep=%d/%d capHit=%d totalExtra=%llu",
-                         static_cast<unsigned long long>(n), instance, sIndex, fIndex,
-                         done_extra, rep_target, hit_cap ? 1 : 0,
-                         static_cast<unsigned long long>(last_extra_idx));
-                }
-            } else if (n <= 30) {
-                LOGI("FAM_SKILL #%llu inst=%p sIndex=%d fIndex=%d",
-                     static_cast<unsigned long long>(n), instance, sIndex, fIndex);
-            }
-            in_sock_fam_skill = false;
-        } else {
-            orig_ClientSocket_FamiliarUseSkill(instance, sIndex, fIndex);
-        }
+void hook_SkillLog_CommandSummonSkillLog(
+    void* instance, void* summonLogKey, void* summonLogValue,
+    int32_t effectDelay, void* skl, void* skillExercise) {
+    static std::atomic<uint64_t> cmdLogCount{0};
+    uint64_t n = cmdLogCount.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (!orig_SkillLog_CommandSummonSkillLog) return;
+    orig_SkillLog_CommandSummonSkillLog(instance, summonLogKey, summonLogValue, effectDelay, skl, skillExercise);
+    if (n <= 30) {
+        LOGI("CMD_SUMMON_LOG_AUDIT #%llu inst=%p key=%p val=%p delay=%d skl=%p ex=%p guard=%d",
+             static_cast<unsigned long long>(n), instance, summonLogKey, summonLogValue,
+             effectDelay, skl, skillExercise, g_in_summon_repeat_guard ? 1 : 0);
     }
 }
 
@@ -2132,6 +2175,12 @@ int retOnlyPktImp = DobbyHook(reinterpret_cast<void*>(base + kRvaClientOnlyPacke
                               reinterpret_cast<void**>(&orig_ClientSocket_FamiliarUseSkill));
             LOGI("DobbyHook ClientSocket.FamiliarUseSkill ret=%d", r);
         }
+        if (kRvaSkillLogCommandSummonSkillLog != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaSkillLogCommandSummonSkillLog),
+                              reinterpret_cast<void*>(hook_SkillLog_CommandSummonSkillLog),
+                              reinterpret_cast<void**>(&orig_SkillLog_CommandSummonSkillLog));
+            LOGI("DobbyHook SkillLogManager.CommandSummonSkillLog ret=%d", r);
+        }
         if (kRvaSendMonsterExtendRangeAttackHit != 0) {
             int r = DobbyHook(reinterpret_cast<void*>(base + kRvaSendMonsterExtendRangeAttackHit),
                               reinterpret_cast<void*>(hook_SendMonsterExtendRangeAttackHit),
@@ -2233,6 +2282,12 @@ int retOnlyPktImp = DobbyHook(reinterpret_cast<void*>(base + kRvaClientOnlyPacke
                               reinterpret_cast<void*>(hook_FamiliarPrepCmdSkillUse_Sig),
                               reinterpret_cast<void**>(&orig_FamiliarPrepCmdSkillUse_Sig));
             LOGI("DobbyHook Familiar.preparationCommandSkillUse(int) ret=%d", r);
+        }
+        if (kRvaClientSocketPetAttack_Sig != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaClientSocketPetAttack_Sig),
+                              reinterpret_cast<void*>(hook_ClientSocket_PetAttack),
+                              reinterpret_cast<void**>(&orig_ClientSocket_PetAttack));
+            LOGI("DobbyHook ClientSocket.PetAttack ret=%d", r);
         }
     LOGI("Game hooks done");
     return nullptr;
