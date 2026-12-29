@@ -521,12 +521,12 @@ bool (*orig_FamiliarActionUseSkill_Sig)(void* instance, int32_t skillNo) = nullp
 void (*orig_FamiliarPrepCmdSkillUse_Sig)(void* instance, int32_t skillID) = nullptr;
 
 std::atomic<bool> g_fam_action_ai_repeat_1x{false};
+} // namespace
+
 std::atomic<uint64_t> g_fam_extra_calls_total{0};
 std::atomic<uint64_t> g_fam_extra_calls_cap{120};
-std::atomic<bool> g_summon_ai_1x_enabled{false};
-std::atomic<int> g_summon_action_ai_repeat_count{1};
-std::atomic<uint64_t>& g_summon_extra_calls_total = g_fam_extra_calls_total;
-std::atomic<uint64_t>& g_summon_extra_calls_cap = g_fam_extra_calls_cap;
+
+namespace {
 constexpr uint64_t kFamExtraCallsCap = 120; // Safety cap per session
 
 bool hook_FamiliarActionAI_Bool(void* instance) {
@@ -2288,6 +2288,4 @@ static void onLibraryLoad() {
     pthread_create(&tGame, nullptr, gameHookThread, nullptr);
 }
 
-void ResetSummonAI1xCounter() {
-    g_fam_extra_calls_total.store(0, std::memory_order_relaxed);
-}
+

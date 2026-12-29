@@ -730,3 +730,14 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
                  nvgRGBA(175, 189, 210, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "Renderer: NanoVG GLES3 + DobbyHook");
 }
 }
+
+std::atomic<bool> g_summon_ai_1x_enabled{false};
+std::atomic<int> g_summon_action_ai_repeat_count{1};
+extern std::atomic<uint64_t> g_fam_extra_calls_total;
+extern std::atomic<uint64_t> g_fam_extra_calls_cap;
+std::atomic<uint64_t>& g_summon_extra_calls_total = g_fam_extra_calls_total;
+std::atomic<uint64_t>& g_summon_extra_calls_cap = g_fam_extra_calls_cap;
+
+void ResetSummonAI1xCounter() {
+    g_fam_extra_calls_total.store(0, std::memory_order_relaxed);
+}
