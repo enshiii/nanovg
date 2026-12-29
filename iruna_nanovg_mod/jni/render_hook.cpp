@@ -2290,4 +2290,3 @@ static void onLibraryLoad() {
 }
 void ResetSummonAI1xCounter() {
     g_fam_extra_calls_total.store(0, std::memory_order_relaxed);
-}
