@@ -592,21 +592,10 @@ bool hook_FamiliarActionAI_Bool(void* instance) {
         bool hit_cap = false;
         uint64_t last_idx = 0;
         int slots = reserve_extra_slots(extra_target, cap, hit_cap, last_idx);
+        // Avoid cross-calling actionUseSkill/preparationCommandSkillUse from ActionAI during summon init
+        (void)slots;
+        (void)skillNo;
         int done_extra = 0;
-        if (orig_FamiliarActionUseSkill_Sig && skillNo > 0) {
-            for (int i = 0; i < slots; ++i) {
-                orig_FamiliarActionUseSkill_Sig(instance, skillNo);
-                done_extra++;
-            }
-        } else if (orig_FamiliarPrepCmdSkillUse_Sig && skillNo > 0) {
-            for (int i = 0; i < slots; ++i) {
-                orig_FamiliarPrepCmdSkillUse_Sig(instance, skillNo);
-                done_extra++;
-            }
-        } else {
-            // Do not re-invoke ActionAI when skillNo==0; wait for actionUseSkill / FamiliarUseSkill
-            done_extra = 0;
-        }
         if (n <= 40) {
             LOGI("FAM_AI_REP #%llu inst=%p skillNo=%d orig=%d extra=%d/%d capHit=%d total=%llu",
                  static_cast<unsigned long long>(n), instance, skillNo, res ? 1 : 0,
@@ -634,7 +623,8 @@ bool hook_FamiliarActionUseSkill_Sig(void* instance, int32_t skillNo) {
 
     int extra_target = 0;
     uint64_t cap = 0;
-    if (addr != 0 && is_action_ai_repeat_active(extra_target, cap)) {
+    if (res && skillNo > 0 && addr != 0 && is_action_ai_repeat_active(extra_target, cap)) {
+        if (extra_target > 1) extra_target = 1;
         bool hit_cap = false;
         uint64_t last_idx = 0;
         int slots = reserve_extra_slots(extra_target, cap, hit_cap, last_idx);
@@ -643,6 +633,7 @@ bool hook_FamiliarActionUseSkill_Sig(void* instance, int32_t skillNo) {
         for (int i = 0; i < slots; ++i) {
             last_extra_res = orig_FamiliarActionUseSkill_Sig(instance, skillNo);
             done_extra++;
+            if (!last_extra_res) break;
         }
         if (n <= 80) {
             LOGI("FAM_SKILL_SIG_REP #%llu inst=%p skillNo=%d orig=%d extra=%d/%d lastExtra=%d capHit=%d total=%llu",
@@ -673,23 +664,11 @@ void hook_ClientSocket_PetAttack(void* instance, int32_t uuid) {
     g_in_summon_repeat_guard = true;
     orig_ClientSocket_PetAttack(instance, uuid);
 
-    int extra_target = 0;
-    uint64_t cap = 0;
-    if (addr != 0 && uuid != 0 && is_action_ai_repeat_active(extra_target, cap)) {
-        bool hit_cap = false;
-        uint64_t last_idx = 0;
-        int slots = reserve_extra_slots(extra_target, cap, hit_cap, last_idx);
-        int done_extra = 0;
-        for (int i = 0; i < slots; ++i) {
-            orig_ClientSocket_PetAttack(instance, uuid);
-            done_extra++;
-        }
-        if (n <= 30) {
-            LOGI("PET_ATK_REP #%llu inst=%p uuid=%d extra=%d/%d capHit=%d total=%llu",
-                 static_cast<unsigned long long>(n), instance, uuid,
-                 done_extra, extra_target, hit_cap ? 1 : 0,
-                 static_cast<unsigned long long>(last_idx));
-        }
+    (void)extra_target;
+    (void)cap;
+    if (n <= 30) {
+        LOGI("PET_ATK_AUDIT #%llu inst=%p uuid=%d",
+             static_cast<unsigned long long>(n), instance, uuid);
     }
     g_in_summon_repeat_guard = false;
 }
