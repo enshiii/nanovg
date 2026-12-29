@@ -519,7 +519,7 @@ constexpr uintptr_t kRvaFamiliarPrepCmdSkillUse_Sig   = 0x2331718; // Model.Fami
 constexpr uintptr_t kRvaClientSocketPetAttack_Sig     = 0x22C43D0; // ClientSocket$$PetAttack (from script.json)
 constexpr uintptr_t kRvaPetIntelligenceUpdateDelay  = 0x2228454; // PetMonster.PetIntelligence$$UpdateDelay (verified)
 constexpr uintptr_t kRvaFamiliarActionAttack_Sig    = 0x232F644; // Model.Familiar$$actionAttack (verified)
-constexpr uintptr_t kRvaVicinageIsSummonedUuid_Sig  = 0x2369124; // Model.Vicinage$$IsSummonedMonsterUUID (verified)
+constexpr uintptr_t kRvaVicinageIsSummonedUuid_Sig  = 0x0; // DISABLED (SIGSEGV at pc 0x2369168 - signature mismatch)
 
 bool (*orig_FamiliarActionAI_Bool)(void* instance) = nullptr;
 bool (*orig_FamiliarActionUseSkill_Sig)(void* instance, int32_t skillNo) = nullptr;
