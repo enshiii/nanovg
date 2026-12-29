@@ -519,8 +519,9 @@ bool (*orig_FamiliarActionAI_Bool)(void* instance) = nullptr;
 bool (*orig_FamiliarActionUseSkill_Sig)(void* instance, int32_t skillNo) = nullptr;
 void (*orig_FamiliarPrepCmdSkillUse_Sig)(void* instance, int32_t skillID) = nullptr;
 
-std::atomic<bool> g_fam_action_ai_repeat_1x{true};
+std::atomic<bool> g_fam_action_ai_repeat_1x{false};
 std::atomic<uint64_t> g_fam_extra_calls_total{0};
+std::atomic<uint64_t> g_fam_extra_calls_cap{120};
 constexpr uint64_t kFamExtraCallsCap = 120; // Safety cap per session
 
 bool hook_FamiliarActionAI_Bool(void* instance) {
@@ -535,18 +536,40 @@ bool hook_FamiliarActionAI_Bool(void* instance) {
             in_action_ai = true;
             res = orig_FamiliarActionAI_Bool(instance);
 
-            if (g_fam_action_ai_repeat_1x.load(std::memory_order_relaxed) && instance != nullptr) {
-                uint64_t extra_idx = g_fam_extra_calls_total.fetch_add(1, std::memory_order_relaxed) + 1;
-                if (extra_idx <= kFamExtraCallsCap) {
-                    bool extra_res = orig_FamiliarActionAI_Bool(instance);
-                    if (n <= 40) {
-                        LOGI("FAM_AI_1X_TEST #%llu inst=%p orig=%d extra=%d totalExtra=%llu",
-                             static_cast<unsigned long long>(n), instance, res ? 1 : 0, extra_res ? 1 : 0,
-                             static_cast<unsigned long long>(extra_idx));
+            bool enabled = g_fam_action_ai_repeat_1x.load(std::memory_order_relaxed) ||
+                           g_summon_ai_1x_enabled.load(std::memory_order_relaxed);
+            int rep_target = g_summon_action_ai_repeat_count.load(std::memory_order_relaxed);
+            if (rep_target < 0) rep_target = 0;
+            if (rep_target > 20) rep_target = 20;
+
+            if (enabled && rep_target > 0 && instance != nullptr) {
+                uint64_t cur_cap = g_fam_extra_calls_cap.load(std::memory_order_relaxed);
+                int done_extra = 0;
+                bool last_extra_res = false;
+                uint64_t last_extra_idx = 0;
+                bool hit_cap = false;
+
+                for (int i = 0; i < rep_target; ++i) {
+                    uint64_t extra_idx = g_fam_extra_calls_total.fetch_add(1, std::memory_order_relaxed) + 1;
+                    if (cur_cap != 0 && extra_idx > cur_cap) {
+                        g_fam_extra_calls_total.fetch_sub(1, std::memory_order_relaxed);
+                        hit_cap = true;
+                        break;
                     }
-                } else if (n <= 40) {
-                    LOGI("FAM_AI_1X_CAP #%llu inst=%p orig=%d",
-                         static_cast<unsigned long long>(n), instance, res ? 1 : 0);
+                    last_extra_res = orig_FamiliarActionAI_Bool(instance);
+                    last_extra_idx = extra_idx;
+                    done_extra++;
+                }
+
+                if (n <= 40) {
+                    if (hit_cap && done_extra == 0) {
+                        LOGI("FAM_AI_REP_CAP #%llu inst=%p orig=%d",
+                             static_cast<unsigned long long>(n), instance, res ? 1 : 0);
+                    } else {
+                        LOGI("FAM_AI_REP_TEST #%llu inst=%p orig=%d rep=%d/%d lastExtra=%d totalExtra=%llu",
+                             static_cast<unsigned long long>(n), instance, res ? 1 : 0, done_extra, rep_target,
+                             last_extra_res ? 1 : 0, static_cast<unsigned long long>(last_extra_idx));
+                    }
                 }
             } else if (n <= 40) {
                 LOGI("FAM_AI_AUDIT_BOOL #%llu inst=%p orig=%d",
@@ -2143,6 +2166,16 @@ int retOnlyPktImp = DobbyHook(reinterpret_cast<void*>(base + kRvaClientOnlyPacke
             LOGI("DobbyHook Familiar.preparationCommandSkillUse(int) ret=%d", r);
         }
     LOGI("Game hooks done");
+
+std::atomic<bool> g_summon_ai_1x_enabled{false};
+std::atomic<int> g_summon_action_ai_repeat_count{1};
+std::atomic<uint64_t>& g_summon_extra_calls_total = g_fam_extra_calls_total;
+std::atomic<uint64_t>& g_summon_extra_calls_cap = g_fam_extra_calls_cap;
+
+void ResetSummonAI1xCounter() {
+    g_fam_extra_calls_total.store(0, std::memory_order_relaxed);
+}
+
     return nullptr;
 }
 

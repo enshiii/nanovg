@@ -66,3 +66,12 @@ void setMenuAuthResult(MenuState& state, bool ok, const char* message, int64_t e
 bool checkMenuAuthExpiry(MenuState& state, int64_t nowMs);
 void onTouchEvent(MenuState& state, int action, float x, float y);
 void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, int font);
+
+#include <atomic>
+#include <cstdint>
+
+extern std::atomic<bool> g_summon_ai_1x_enabled;
+extern std::atomic<uint64_t> g_summon_extra_calls_total;
+extern std::atomic<uint64_t> g_summon_extra_calls_cap;
+extern std::atomic<int> g_summon_action_ai_repeat_count;
+void ResetSummonAI1xCounter();

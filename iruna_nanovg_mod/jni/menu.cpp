@@ -655,4 +655,32 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
         drawText(vg, font, p.contentX, p.startY + 102.0f, 14.0f,
                  nvgRGBA(236, 198, 102, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, expTxt);
     }
+
+    // Summon AI 1x controlled test toggle (off by default)
+    if (ImGui::CollapsingHeader("Summon AI 1x Test")) {
+        bool en = g_summon_ai_1x_enabled.load(std::memory_order_relaxed);
+        if (ImGui::Checkbox("Enable Summon AI 1x (ActionAI)", &en)) {
+            g_summon_ai_1x_enabled.store(en, std::memory_order_relaxed);
+        }
+        uint64_t cap = g_summon_extra_calls_cap.load(std::memory_order_relaxed);
+        int cap_i = static_cast<int>(cap > 2000000000ULL ? 2000000000ULL : cap);
+                int rep = g_summon_action_ai_repeat_count.load(std::memory_order_relaxed);
+        if (ImGui::InputInt("ActionAI Repeat Count", &rep, 1, 5)) {
+            if (rep < 0) rep = 0;
+            if (rep > 20) rep = 20;
+            g_summon_action_ai_repeat_count.store(rep, std::memory_order_relaxed);
+        }
+        if (ImGui::InputInt("Session Cap (0 = unlimited)", &cap_i, 10, 100)) {
+            if (cap_i < 0) cap_i = 0;
+            g_summon_extra_calls_cap.store(static_cast<uint64_t>(cap_i), std::memory_order_relaxed);
+        }
+        uint64_t used = g_summon_extra_calls_total.load(std::memory_order_relaxed);
+        ImGui::Text("Extra Calls Used: %llu / %llu",
+                    static_cast<unsigned long long>(used),
+                    static_cast<unsigned long long>(cap));
+        if (ImGui::Button("Reset Counter")) {
+            ResetSummonAI1xCounter();
+        }
+    }
+
 }
