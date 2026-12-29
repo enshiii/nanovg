@@ -510,6 +510,11 @@ void hook_ReceiveNoticeChatLog(void* instance, uint16_t packetId, void* packet) 
 }
 
 
+std::atomic<bool> g_summon_ai_1x_enabled{false};
+std::atomic<int> g_summon_action_ai_repeat_count{1};
+std::atomic<uint64_t>& g_summon_extra_calls_total = g_fam_extra_calls_total;
+std::atomic<uint64_t>& g_summon_extra_calls_cap = g_fam_extra_calls_cap;
+
 // Controlled 1x repeat test for Model.Familiar$$ActionAI (bool ActionAI()) with re-entry guard
 constexpr uintptr_t kRvaFamiliarActionAI_Test       = 0x232F49C; // Model.Familiar$$ActionAI (private bool ActionAI())
 constexpr uintptr_t kRvaFamiliarActionUseSkill_Sig    = 0x232FBCC; // Model.Familiar$$actionUseSkill (private bool actionUseSkill(int skillNo))
@@ -757,7 +762,8 @@ void* hook_Player_get_Instance() {
         void* player = orig_Player_get_Instance();
         uintptr_t addr = 0;
         if (is_valid_ptr(player, addr)) {
-                }
+            g_lastPlayerInstance.store(addr, std::memory_order_release);
+        }
         return player;
     }
     return nullptr;
@@ -2166,17 +2172,8 @@ int retOnlyPktImp = DobbyHook(reinterpret_cast<void*>(base + kRvaClientOnlyPacke
             LOGI("DobbyHook Familiar.preparationCommandSkillUse(int) ret=%d", r);
         }
     LOGI("Game hooks done");
-
-std::atomic<bool> g_summon_ai_1x_enabled{false};
-std::atomic<int> g_summon_action_ai_repeat_count{1};
-std::atomic<uint64_t>& g_summon_extra_calls_total = g_fam_extra_calls_total;
-std::atomic<uint64_t>& g_summon_extra_calls_cap = g_fam_extra_calls_cap;
-
-}
-
     return nullptr;
 }
-
 
 } // namespace
 
@@ -2287,9 +2284,6 @@ static void onLibraryLoad() {
 
     pthread_t tGame;
     pthread_create(&tGame, nullptr, gameHookThread, nullptr);
-
-void ResetSummonAI1xCounter() {
-    g_fam_extra_calls_total.store(0, std::memory_order_relaxed);
 }
 
 void ResetSummonAI1xCounter() {
