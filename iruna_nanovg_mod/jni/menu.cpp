@@ -340,7 +340,6 @@ void initDefaultMenu(MenuState& state) {
     state.multiAttack = 1;
     state.multiSkill = 1;
     state.bossLoop = false;
-    state.banNop = false;
     state.howManyMonsterInBoss = 1;
     state.menuAlpha = 0.92f;
     state.uiScale = 1.0f;
@@ -460,17 +459,14 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
                               state.selectedWarp == 0 ? "Queued Wind Ark" : "Queued Wind Ark Boss");
             }
         } else if (state.activeTab == 2) {
-            for (int i = 0; i < 7; ++i) {
+            for (int i = 0; i < 6; ++i) {
                 float ry = p.startY + i * (p.rowH + p.rowGap);
                 if (!hitRectPad(x, y, p.contentX, ry, p.contentW, p.rowH, rowPad)) continue;
                 if (i == 4) {
                     state.bossLoop = !state.bossLoop;
                     break;
                 }
-                if (i == 5) {
-                    state.banNop = !state.banNop;
-                    break;
-                }
+
                 int sliderId = (i < 4) ? (i + 1) : 5;
                 float tx, ty, tw, th;
                 getSliderTrack(p, ry, tx, ty, tw, th);
@@ -498,7 +494,7 @@ void onTouchEvent(MenuState& state, int action, float x, float y) {
             else if (state.activeSlider == 2) rowY = p.startY + 1 * (p.rowH + p.rowGap);
             else if (state.activeSlider == 3) rowY = p.startY + 2 * (p.rowH + p.rowGap);
             else if (state.activeSlider == 4) rowY = p.startY + 3 * (p.rowH + p.rowGap);
-            else if (state.activeSlider == 5) rowY = p.startY + 6 * (p.rowH + p.rowGap);
+            else if (state.activeSlider == 5) rowY = p.startY + 5 * (p.rowH + p.rowGap);
 
             float tx, ty, tw, th;
             getSliderTrack(p, rowY, tx, ty, tw, th);
@@ -644,8 +640,7 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
 
         drawSliderRow(vg, p, 3, "UI Scale", sclTxt, (state.uiScale - 0.80f) / 0.45f, font);
         drawToggleRow(vg, p, 4, "Boss Loop", state.bossLoop, font);
-        drawToggleRow(vg, p, 5, "Ban NOP (3 Hooks)", state.banNop, font);
-        drawSliderRow(vg, p, 6, "How Many Monster In Boss", mobTxt, (state.howManyMonsterInBoss - 1) / 9.0f, font);
+        drawSliderRow(vg, p, 5, "How Many Monster In Boss", mobTxt, (state.howManyMonsterInBoss - 1) / 9.0f, font);
 
     } else {
         char expTxt[96];

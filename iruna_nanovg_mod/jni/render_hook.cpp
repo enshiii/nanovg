@@ -328,40 +328,22 @@ bool isLoggedInAtomic() {
     return g_loggedIn.load(std::memory_order_acquire);
 }
 
-std::atomic<bool> g_banNopEnabled{false};
+// Audit-only hook for ClientSocket.FamiliarUseSkill (RVA 0x221C1E4)
+constexpr uintptr_t kRvaClientSocketFamiliarUseSkill = 0x221C1E4;
+void (*orig_ClientSocket_FamiliarUseSkill)(void* instance, int32_t sIndex, int32_t fIndex) = nullptr;
 
-// Placeholder RVAs for BanData hooks (replace with exact RVAs from script.json if needed)
-constexpr uintptr_t kRvaSetBanDataFromNative   = 0x0; // NativeConnection.setBanDataFromNative
-constexpr uintptr_t kRvaCustomerSetBanData     = 0x0; // FromJNI_Customer.SetBanData
-constexpr uintptr_t kRvaConnectionVarSetBanData = 0x0; // ConnectionVar.SetBanData
-
-void (*orig_SetBanDataFromNative)(void* instance) = nullptr;
-void (*orig_Customer_SetBanData)(void* instance, void* data) = nullptr;
-void (*orig_ConnectionVar_SetBanData)(void* instance, int16_t type, int16_t level) = nullptr;
-
-void hook_SetBanDataFromNative(void* instance) {
-    if (isLoggedInAtomic() && g_banNopEnabled.load(std::memory_order_acquire)) {
-        LOGI("BAN_NOP setBanDataFromNative skipped inst=%p", instance);
-        return;
+void hook_ClientSocket_FamiliarUseSkill(void* instance, int32_t sIndex, int32_t fIndex) {
+    static std::atomic<uint64_t> famLogCount{0};
+    uint64_t n = famLogCount.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 30) {
+        LOGI("FAM_SKILL #%llu inst=%p sIndex=%d fIndex=%d",
+             static_cast<unsigned long long>(n), instance, sIndex, fIndex);
     }
-    if (orig_SetBanDataFromNative) orig_SetBanDataFromNative(instance);
+    if (orig_ClientSocket_FamiliarUseSkill) {
+        orig_ClientSocket_FamiliarUseSkill(instance, sIndex, fIndex);
+    }
 }
 
-void hook_Customer_SetBanData(void* instance, void* data) {
-    if (isLoggedInAtomic() && g_banNopEnabled.load(std::memory_order_acquire)) {
-        LOGI("BAN_NOP FromJNI_Customer.SetBanData skipped inst=%p data=%p", instance, data);
-        return;
-    }
-    if (orig_Customer_SetBanData) orig_Customer_SetBanData(instance, data);
-}
-
-void hook_ConnectionVar_SetBanData(void* instance, int16_t type, int16_t level) {
-    if (isLoggedInAtomic() && g_banNopEnabled.load(std::memory_order_acquire)) {
-        LOGI("BAN_NOP ConnectionVar.SetBanData skipped inst=%p type=%d level=%d", instance, (int)type, (int)level);
-        return;
-    }
-    if (orig_ConnectionVar_SetBanData) orig_ConnectionVar_SetBanData(instance, type, level);
-}
 
 uint64_t nowMonotonicMs() {
     struct timespec ts{};
@@ -1171,7 +1153,6 @@ void syncMenuStateToGame() {
         snap = g_menu;
     }
     g_loggedIn.store(snap.loggedIn, std::memory_order_release);
-    g_banNopEnabled.store(snap.banNop, std::memory_order_release);
     g_skillDelayEnabled.store(snap.skillDelay, std::memory_order_release);
     g_itemDelayEnabled.store(snap.itemDelay, std::memory_order_release);
     g_noCastTimeEnabled.store(snap.noCastTime, std::memory_order_release);
@@ -1785,23 +1766,11 @@ int retOnlyPktImp = DobbyHook(reinterpret_cast<void*>(base + kRvaClientOnlyPacke
 #endif
     }
 #endif
-        if (kRvaSetBanDataFromNative != 0) {
-            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaSetBanDataFromNative),
-                              reinterpret_cast<void*>(hook_SetBanDataFromNative),
-                              reinterpret_cast<void**>(&orig_SetBanDataFromNative));
-            LOGI("DobbyHook setBanDataFromNative ret=%d", r);
-        }
-        if (kRvaCustomerSetBanData != 0) {
-            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaCustomerSetBanData),
-                              reinterpret_cast<void*>(hook_Customer_SetBanData),
-                              reinterpret_cast<void**>(&orig_Customer_SetBanData));
-            LOGI("DobbyHook Customer.SetBanData ret=%d", r);
-        }
-        if (kRvaConnectionVarSetBanData != 0) {
-            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaConnectionVarSetBanData),
-                              reinterpret_cast<void*>(hook_ConnectionVar_SetBanData),
-                              reinterpret_cast<void**>(&orig_ConnectionVar_SetBanData));
-            LOGI("DobbyHook ConnectionVar.SetBanData ret=%d", r);
+        if (kRvaClientSocketFamiliarUseSkill != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaClientSocketFamiliarUseSkill),
+                              reinterpret_cast<void*>(hook_ClientSocket_FamiliarUseSkill),
+                              reinterpret_cast<void**>(&orig_ClientSocket_FamiliarUseSkill));
+            LOGI("DobbyHook ClientSocket.FamiliarUseSkill ret=%d", r);
         }
     LOGI("Game hooks done");
     return nullptr;
