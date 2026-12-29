@@ -2287,6 +2287,7 @@ static void onLibraryLoad() {
 
     pthread_t tGame;
     pthread_create(&tGame, nullptr, gameHookThread, nullptr);
-}
+
 void ResetSummonAI1xCounter() {
     g_fam_extra_calls_total.store(0, std::memory_order_relaxed);
+}
