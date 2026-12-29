@@ -650,26 +650,3 @@ void renderMenu(NVGcontext* vg, MenuState& state, float screenW, float screenH, 
                  nvgRGBA(232, 238, 248, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "Target: com.asobimo.iruna_en (arm64-v8a)");
         drawText(vg, font, p.contentX, p.startY + 42.0f, 14.0f,
                  nvgRGBA(175, 189, 210, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, "Renderer: NanoVG GLES3 + DobbyHook");
-        drawText(vg, font, p.contentX, p.startY + 72.0f, 14.0f,
-                 nvgRGBA(120, 224, 165, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, state.authStatus);
-        drawText(vg, font, p.contentX, p.startY + 102.0f, 14.0f,
-                 nvgRGBA(236, 198, 102, 255), NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, expTxt);
-    }
-        uint64_t cap = g_summon_extra_calls_cap.load(std::memory_order_relaxed);
-        int cap_i = static_cast<int>(cap > 2000000000ULL ? 2000000000ULL : cap);
-                int rep = g_summon_action_ai_repeat_count.load(std::memory_order_relaxed);
-            if (rep < 0) rep = 0;
-            if (rep > 20) rep = 20;
-            g_summon_action_ai_repeat_count.store(rep, std::memory_order_relaxed);
-        }
-            if (cap_i < 0) cap_i = 0;
-            g_summon_extra_calls_cap.store(static_cast<uint64_t>(cap_i), std::memory_order_relaxed);
-        }
-        uint64_t used = g_summon_extra_calls_total.load(std::memory_order_relaxed);
-                    static_cast<unsigned long long>(used),
-                    static_cast<unsigned long long>(cap));
-            ResetSummonAI1xCounter();
-        }
-    }
-
-}
