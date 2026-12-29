@@ -510,10 +510,6 @@ void hook_ReceiveNoticeChatLog(void* instance, uint16_t packetId, void* packet) 
 }
 
 
-std::atomic<bool> g_summon_ai_1x_enabled{false};
-std::atomic<int> g_summon_action_ai_repeat_count{1};
-std::atomic<uint64_t>& g_summon_extra_calls_total = g_fam_extra_calls_total;
-std::atomic<uint64_t>& g_summon_extra_calls_cap = g_fam_extra_calls_cap;
 
 // Controlled 1x repeat test for Model.Familiar$$ActionAI (bool ActionAI()) with re-entry guard
 constexpr uintptr_t kRvaFamiliarActionAI_Test       = 0x232F49C; // Model.Familiar$$ActionAI (private bool ActionAI())
@@ -527,6 +523,10 @@ void (*orig_FamiliarPrepCmdSkillUse_Sig)(void* instance, int32_t skillID) = null
 std::atomic<bool> g_fam_action_ai_repeat_1x{false};
 std::atomic<uint64_t> g_fam_extra_calls_total{0};
 std::atomic<uint64_t> g_fam_extra_calls_cap{120};
+std::atomic<bool> g_summon_ai_1x_enabled{false};
+std::atomic<int> g_summon_action_ai_repeat_count{1};
+std::atomic<uint64_t>& g_summon_extra_calls_total = g_fam_extra_calls_total;
+std::atomic<uint64_t>& g_summon_extra_calls_cap = g_fam_extra_calls_cap;
 constexpr uint64_t kFamExtraCallsCap = 120; // Safety cap per session
 
 bool hook_FamiliarActionAI_Bool(void* instance) {
