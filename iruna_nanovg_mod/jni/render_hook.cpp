@@ -417,6 +417,58 @@ bool hook_IsSummonedMonsterUUID(void* instance, int32_t uuid) {
     return res;
 }
 
+
+// Audit-only hooks for RecieveBombDmgToMonster & BattleLogManager damage/MP events
+constexpr uintptr_t kRvaRecieveBombDmgToMonster = 0x21FCFFC; // ClientSocket$$RecieveBombDmgToMonster
+constexpr uintptr_t kRvaBattleLogAddDealDmg     = 0x24F3178; // BattleLogManager$$AddDealDamage
+constexpr uintptr_t kRvaBattleLogConsumeMP      = 0x24F3C78; // BattleLogManager$$AddSkillConsumeMP
+constexpr uintptr_t kRvaEnemyDataAddDealDmg     = 0x24F6FB8; // EnemyData$$AddDealDamage
+
+void (*orig_RecieveBombDmgToMonster)(void* instance, uint16_t packetId, void* packet) = nullptr;
+void (*orig_BattleLogAddDealDamage)(void* instance, int32_t dmg, int32_t flags) = nullptr;
+void (*orig_BattleLogAddSkillConsumeMP)(void* instance, int32_t mp) = nullptr;
+void (*orig_EnemyDataAddDealDamage)(void* instance, int32_t dmg) = nullptr;
+
+void hook_RecieveBombDmgToMonster(void* instance, uint16_t packetId, void* packet) {
+    static std::atomic<uint64_t> c{0};
+    uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 40) {
+        LOGI("RECV_BOMB_AUDIT #%llu inst=%p pktId=%u pkt=%p",
+             static_cast<unsigned long long>(n), instance, static_cast<unsigned int>(packetId), packet);
+    }
+    if (orig_RecieveBombDmgToMonster) orig_RecieveBombDmgToMonster(instance, packetId, packet);
+}
+
+void hook_BattleLogAddDealDamage(void* instance, int32_t dmg, int32_t flags) {
+    static std::atomic<uint64_t> c{0};
+    uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 40) {
+        LOGI("BLOG_DMG_AUDIT #%llu inst=%p dmg=%d flags=%d",
+             static_cast<unsigned long long>(n), instance, dmg, flags);
+    }
+    if (orig_BattleLogAddDealDamage) orig_BattleLogAddDealDamage(instance, dmg, flags);
+}
+
+void hook_BattleLogAddSkillConsumeMP(void* instance, int32_t mp) {
+    static std::atomic<uint64_t> c{0};
+    uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 40) {
+        LOGI("BLOG_MP_AUDIT #%llu inst=%p mp=%d",
+             static_cast<unsigned long long>(n), instance, mp);
+    }
+    if (orig_BattleLogAddSkillConsumeMP) orig_BattleLogAddSkillConsumeMP(instance, mp);
+}
+
+void hook_EnemyDataAddDealDamage(void* instance, int32_t dmg) {
+    static std::atomic<uint64_t> c{0};
+    uint64_t n = c.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 40) {
+        LOGI("ENEMY_DMG_AUDIT #%llu inst=%p dmg=%d",
+             static_cast<unsigned long long>(n), instance, dmg);
+    }
+    if (orig_EnemyDataAddDealDamage) orig_EnemyDataAddDealDamage(instance, dmg);
+}
+
 // Optional audit-only hook for VicinageManager.CheckIsUUIDSummonedMonster (set RVA from script.json)
 constexpr uintptr_t kRvaCheckIsUUIDSummonedMonster = 0x2726bc0;
 bool (*orig_CheckIsUUIDSummonedMonster)(void* instance, int32_t uuid) = nullptr;
@@ -1917,6 +1969,30 @@ int retOnlyPktImp = DobbyHook(reinterpret_cast<void*>(base + kRvaClientOnlyPacke
                               reinterpret_cast<void*>(hook_IsSummonedMonsterUUID),
                               reinterpret_cast<void**>(&orig_IsSummonedMonsterUUID));
             LOGI("DobbyHook IsSummonedMonsterUUID ret=%d", r);
+        }
+        if (kRvaRecieveBombDmgToMonster != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaRecieveBombDmgToMonster),
+                              reinterpret_cast<void*>(hook_RecieveBombDmgToMonster),
+                              reinterpret_cast<void**>(&orig_RecieveBombDmgToMonster));
+            LOGI("DobbyHook RecieveBombDmgToMonster ret=%d", r);
+        }
+        if (kRvaBattleLogAddDealDmg != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaBattleLogAddDealDmg),
+                              reinterpret_cast<void*>(hook_BattleLogAddDealDamage),
+                              reinterpret_cast<void**>(&orig_BattleLogAddDealDamage));
+            LOGI("DobbyHook BattleLog.AddDealDamage ret=%d", r);
+        }
+        if (kRvaBattleLogConsumeMP != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaBattleLogConsumeMP),
+                              reinterpret_cast<void*>(hook_BattleLogAddSkillConsumeMP),
+                              reinterpret_cast<void**>(&orig_BattleLogAddSkillConsumeMP));
+            LOGI("DobbyHook BattleLog.AddSkillConsumeMP ret=%d", r);
+        }
+        if (kRvaEnemyDataAddDealDmg != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaEnemyDataAddDealDmg),
+                              reinterpret_cast<void*>(hook_EnemyDataAddDealDamage),
+                              reinterpret_cast<void**>(&orig_EnemyDataAddDealDamage));
+            LOGI("DobbyHook EnemyData.AddDealDamage ret=%d", r);
         }
     LOGI("Game hooks done");
     return nullptr;
