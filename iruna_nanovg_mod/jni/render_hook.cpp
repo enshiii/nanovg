@@ -347,6 +347,23 @@ void hook_SendMonsterExtendRangeAttackHit(void* instance, int32_t attackID, int3
     }
 }
 
+
+// Audit-only hook for ClientSocket.RecieveMonserExtendRangeAttack (RVA 0x21FD434 from dump.cs)
+constexpr uintptr_t kRvaRecieveMonserExtendRangeAttack = 0x21FD434;
+void (*orig_RecieveMonserExtendRangeAttack)(void* instance, uint16_t packetId, void* packet) = nullptr;
+
+void hook_RecieveMonserExtendRangeAttack(void* instance, uint16_t packetId, void* packet) {
+    static std::atomic<uint64_t> recvExtLogCount{0};
+    uint64_t n = recvExtLogCount.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 40) {
+        LOGI("RECV_EXT_AUDIT #%llu inst=%p pktId=%u pkt=%p",
+             static_cast<unsigned long long>(n), instance, static_cast<unsigned int>(packetId), packet);
+    }
+    if (orig_RecieveMonserExtendRangeAttack) {
+        orig_RecieveMonserExtendRangeAttack(instance, packetId, packet);
+    }
+}
+
 // Optional audit-only hook for VicinageManager.CheckIsUUIDSummonedMonster (set RVA from script.json)
 constexpr uintptr_t kRvaCheckIsUUIDSummonedMonster = 0x2726bc0;
 bool (*orig_CheckIsUUIDSummonedMonster)(void* instance, int32_t uuid) = nullptr;
@@ -1817,6 +1834,12 @@ int retOnlyPktImp = DobbyHook(reinterpret_cast<void*>(base + kRvaClientOnlyPacke
                               reinterpret_cast<void*>(hook_CheckIsUUIDSummonedMonster),
                               reinterpret_cast<void**>(&orig_CheckIsUUIDSummonedMonster));
             LOGI("DobbyHook CheckIsUUIDSummonedMonster ret=%d", r);
+        }
+        if (kRvaRecieveMonserExtendRangeAttack != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaRecieveMonserExtendRangeAttack),
+                              reinterpret_cast<void*>(hook_RecieveMonserExtendRangeAttack),
+                              reinterpret_cast<void**>(&orig_RecieveMonserExtendRangeAttack));
+            LOGI("DobbyHook RecieveMonserExtendRangeAttack ret=%d", r);
         }
     LOGI("Game hooks done");
     return nullptr;
