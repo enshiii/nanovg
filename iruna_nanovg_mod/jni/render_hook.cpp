@@ -328,6 +328,40 @@ bool isLoggedInAtomic() {
     return g_loggedIn.load(std::memory_order_acquire);
 }
 
+// Audit-only hook for NativeConnection.SendMonsterExtendRangeAttackHit (RVA 0x22A1158)
+constexpr uintptr_t kRvaSendMonsterExtendRangeAttackHit = 0x22A1158;
+void (*orig_SendMonsterExtendRangeAttackHit)(void* instance, int32_t attackID, int32_t monsterUuid,
+                                              int32_t hitType, int32_t hitNum, uint8_t atkNo) = nullptr;
+
+void hook_SendMonsterExtendRangeAttackHit(void* instance, int32_t attackID, int32_t monsterUuid,
+                                          int32_t hitType, int32_t hitNum, uint8_t atkNo) {
+    static std::atomic<uint64_t> extHitLogCount{0};
+    uint64_t n = extHitLogCount.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 40) {
+        LOGI("EXT_HIT_AUDIT #%llu inst=%p atkID=%d uuid=%d type=%d hitNum=%d atkNo=%u",
+             static_cast<unsigned long long>(n), instance, attackID, monsterUuid,
+             hitType, hitNum, static_cast<unsigned int>(atkNo));
+    }
+    if (orig_SendMonsterExtendRangeAttackHit) {
+        orig_SendMonsterExtendRangeAttackHit(instance, attackID, monsterUuid, hitType, hitNum, atkNo);
+    }
+}
+
+// Optional audit-only hook for VicinageManager.CheckIsUUIDSummonedMonster (set RVA from script.json)
+constexpr uintptr_t kRvaCheckIsUUIDSummonedMonster = 0x2726bc0;
+bool (*orig_CheckIsUUIDSummonedMonster)(void* instance, int32_t uuid) = nullptr;
+
+bool hook_CheckIsUUIDSummonedMonster(void* instance, int32_t uuid) {
+    bool res = orig_CheckIsUUIDSummonedMonster ? orig_CheckIsUUIDSummonedMonster(instance, uuid) : false;
+    static std::atomic<uint64_t> vicLogCount{0};
+    uint64_t n = vicLogCount.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 40) {
+        LOGI("VIC_CHECK_AUDIT #%llu inst=%p uuid=%d -> %d",
+             static_cast<unsigned long long>(n), instance, uuid, res ? 1 : 0);
+    }
+    return res;
+}
+
 // Audit-only hook for ClientSocket.FamiliarUseSkill (RVA 0x221C1E4)
 constexpr uintptr_t kRvaClientSocketFamiliarUseSkill = 0x221C1E4;
 void (*orig_ClientSocket_FamiliarUseSkill)(void* instance, int32_t sIndex, int32_t fIndex) = nullptr;
@@ -1771,6 +1805,18 @@ int retOnlyPktImp = DobbyHook(reinterpret_cast<void*>(base + kRvaClientOnlyPacke
                               reinterpret_cast<void*>(hook_ClientSocket_FamiliarUseSkill),
                               reinterpret_cast<void**>(&orig_ClientSocket_FamiliarUseSkill));
             LOGI("DobbyHook ClientSocket.FamiliarUseSkill ret=%d", r);
+        }
+        if (kRvaSendMonsterExtendRangeAttackHit != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaSendMonsterExtendRangeAttackHit),
+                              reinterpret_cast<void*>(hook_SendMonsterExtendRangeAttackHit),
+                              reinterpret_cast<void**>(&orig_SendMonsterExtendRangeAttackHit));
+            LOGI("DobbyHook SendMonsterExtendRangeAttackHit ret=%d", r);
+        }
+        if (kRvaCheckIsUUIDSummonedMonster != 0) {
+            int r = DobbyHook(reinterpret_cast<void*>(base + kRvaCheckIsUUIDSummonedMonster),
+                              reinterpret_cast<void*>(hook_CheckIsUUIDSummonedMonster),
+                              reinterpret_cast<void**>(&orig_CheckIsUUIDSummonedMonster));
+            LOGI("DobbyHook CheckIsUUIDSummonedMonster ret=%d", r);
         }
     LOGI("Game hooks done");
     return nullptr;
